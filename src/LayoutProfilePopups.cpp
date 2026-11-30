@@ -40,6 +40,25 @@ std::string savedDate(std::string const& name) {
     return buffer;
 }
 
+ScrollLayer* createPopupList(CCSize size, CCPoint origin, std::string const& id) {
+    auto list = ScrollLayer::create(size);
+    // Positions below are bottom-left coordinates in the popup, not centers.
+    list->setAnchorPoint(CCPointZero);
+    list->setPosition(origin);
+    list->setID(id);
+    list->setStealingTouches(true);
+    return list;
+}
+
+CCMenu* createListRow(CCSize size, float y) {
+    auto menu = CCMenu::create();
+    menu->ignoreAnchorPointForPosition(false);
+    menu->setAnchorPoint(CCPointZero);
+    menu->setContentSize(size);
+    menu->setPosition({0.f, y});
+    return menu;
+}
+
 }
 
 LayoutNamePopup* LayoutNamePopup::create(
@@ -64,12 +83,13 @@ bool LayoutNamePopup::init(
     if (!Popup::init(310.f, 155.f)) return false;
     m_callback = std::move(callback);
     setTitle(title.c_str());
-    if (auto close = mod_icons::create("close-icon.png", 24.f)) {
-        setCloseButtonSpr(close, close->getScale());
+    if (auto close = mod_icons::create("close-icon.png", 18.f)) {
+        setCloseButtonSpr(close, 1.f);
     }
 
     m_input = TextInput::create(230.f, "Layout name");
-    m_input->setCommonFilter(CommonFilter::Name);
+    m_input->setCommonFilter(CommonFilter::TextEmojis);
+    m_input->setDisplayEmojis(true);
     m_input->setMaxCharCount(24);
     m_input->setString(initialValue);
     m_input->setPosition({m_size.width / 2.f, 82.f});
@@ -125,28 +145,29 @@ bool SaveLayoutPopup::init(
     Function<void(std::string)> saveNewCallback,
     Function<void(std::string)> updateCallback
 ) {
-    if (!Popup::init(430.f, 300.f)) return false;
+    if (!Popup::init(400.f, 292.f)) return false;
     m_names = std::move(names);
     std::ranges::sort(m_names);
     m_activeName = std::move(activeName);
     m_saveNewCallback = std::move(saveNewCallback);
     m_updateCallback = std::move(updateCallback);
     setTitle(title.c_str());
-    if (auto close = mod_icons::create("close-icon.png", 24.f)) {
-        setCloseButtonSpr(close, close->getScale());
+    if (auto close = mod_icons::create("close-icon.png", 18.f)) {
+        setCloseButtonSpr(close, 1.f);
     }
 
     auto newLabel = Label::create("CREATE NEW", "bigFont.fnt");
     newLabel->setAnchorPoint({0.f, .5f});
-    newLabel->setPosition({28.f, 248.f});
+    newLabel->setPosition({25.f, 239.f});
     newLabel->setScale(.38f);
     newLabel->setColor({80, 235, 255});
     m_mainLayer->addChild(newLabel);
 
-    m_input = TextInput::create(245.f, "New layout name");
-    m_input->setCommonFilter(CommonFilter::Name);
+    m_input = TextInput::create(218.f, "New layout name");
+    m_input->setCommonFilter(CommonFilter::TextEmojis);
+    m_input->setDisplayEmojis(true);
     m_input->setMaxCharCount(24);
-    m_input->setPosition({151.f, 216.f});
+    m_input->setPosition({134.f, 207.f});
     m_mainLayer->addChild(m_input);
 
     auto saveSprite = mod_icons::labeledButton(
@@ -157,27 +178,22 @@ bool SaveLayoutPopup::init(
     );
     auto saveMenu = CCMenu::create();
     saveMenu->setID("save-new-layout-menu");
-    saveMenu->setPosition({352.f, 216.f});
+    saveMenu->setPosition({321.f, 207.f});
     saveMenu->addChild(save);
     m_mainLayer->addChild(saveMenu);
 
-    auto divider = CCScale9Sprite::create("square02_001.png");
-    divider->setContentSize({374.f, 1.f});
-    divider->setColor({75, 60, 130});
-    divider->setOpacity(150);
-    divider->setPosition({215.f, 182.f});
+    auto divider = CCLayerColor::create({30, 22, 36, 150}, 350.f, 1.f);
+    divider->setPosition({25.f, 177.f});
     m_mainLayer->addChild(divider);
 
     auto updateLabel = Label::create("UPDATE EXISTING", "bigFont.fnt");
     updateLabel->setAnchorPoint({0.f, .5f});
-    updateLabel->setPosition({28.f, 164.f});
+    updateLabel->setPosition({25.f, 159.f});
     updateLabel->setScale(.38f);
     updateLabel->setColor({185, 135, 255});
     m_mainLayer->addChild(updateLabel);
 
-    m_scroll = ScrollLayer::create({378.f, 125.f});
-    m_scroll->setPosition({26.f, 25.f});
-    m_scroll->setID("update-layout-list");
+    m_scroll = createPopupList({350.f, 125.f}, {25.f, 24.f}, "update-layout-list"_spr);
     m_mainLayer->addChild(m_scroll);
     rebuildList();
     return true;
@@ -187,38 +203,38 @@ void SaveLayoutPopup::rebuildList() {
     auto content = m_scroll->m_contentLayer;
     content->removeAllChildren();
     constexpr float rowHeight = 44.f;
-    auto height = std::max(125.f, static_cast<float>(m_names.size()) * rowHeight);
-    content->setContentSize({378.f, height});
-    content->setPositionY(125.f - height);
+    auto const view = m_scroll->getContentSize();
+    auto const height = std::max(view.height, static_cast<float>(m_names.size()) * rowHeight);
+    content->setContentSize({view.width, height});
 
     if (m_names.empty()) {
         auto empty = Label::create("NO LAYOUTS TO UPDATE", "bigFont.fnt");
         empty->setScale(.34f);
         empty->setOpacity(125);
-        empty->setPosition({189.f, height / 2.f});
+        empty->setPosition({view.width / 2.f, height / 2.f});
         content->addChild(empty);
+        content->setPosition(CCPointZero);
         return;
     }
 
     for (size_t index = 0; index < m_names.size(); ++index) {
         auto const& name = m_names[index];
-        auto y = height - rowHeight / 2.f - static_cast<float>(index) * rowHeight;
-        auto row = CCMenu::create();
-        row->setPosition({0.f, 0.f});
-        row->setContentSize({378.f, rowHeight});
+        constexpr float y = rowHeight / 2.f;
+        auto row = createListRow({view.width, rowHeight}, height - static_cast<float>(index + 1) * rowHeight);
 
         auto card = CCScale9Sprite::create("GJ_square02.png");
-        card->setContentSize({370.f, 38.f});
-        card->setPosition({189.f, y});
+        card->setContentSize({view.width - 8.f, 38.f});
+        card->setPosition({view.width / 2.f, y});
         card->setColor(name == m_activeName ? ccColor3B {38, 104, 86} : ccColor3B {35, 31, 75});
         card->setOpacity(225);
         row->addChild(card, -2);
 
         auto label = Label::create(name, "bigFont.fnt");
+        label->setEmojiRegistry(EmojiRegistry::vanillaEmojis());
         label->setAnchorPoint({0.f, .5f});
         label->setPosition({15.f, y});
         label->setScale(.38f);
-        label->setLimitLabelWidth(235.f, .38f, .2f);
+        label->setLimitLabelWidth(210.f, .38f, .2f);
         if (name == m_activeName) label->setColor({105, 255, 175});
         row->addChild(label);
 
@@ -228,12 +244,12 @@ void SaveLayoutPopup::rebuildList() {
         auto update = CCMenuItemSpriteExtra::create(
             updateSprite, this, menu_selector(SaveLayoutPopup::onUpdate)
         );
-        update->setPosition({323.f, y});
+        update->setPosition({view.width - 55.f, y});
         update->setUserObject(CCString::create(name));
         row->addChild(update);
         content->addChild(row);
     }
-    m_scroll->scrollToTop();
+    content->setPosition({0.f, view.height - height});
 }
 
 void SaveLayoutPopup::onSaveNew(CCObject*) {
@@ -304,7 +320,7 @@ bool LayoutListPopup::init(
     constexpr float rowHeight = 72.f;
     auto visibleRows = std::clamp<size_t>(std::max<size_t>(names.size(), 1), 1, 3);
     m_listHeight = static_cast<float>(visibleRows) * rowHeight;
-    if (!Popup::init(440.f, m_listHeight + 75.f)) return false;
+    if (!Popup::init(400.f, m_listHeight + 75.f)) return false;
     m_names = std::move(names);
     m_activeName = std::move(activeName);
     m_applyCallback = std::move(applyCallback);
@@ -312,13 +328,11 @@ bool LayoutListPopup::init(
     m_duplicateCallback = std::move(duplicateCallback);
     m_deleteCallback = std::move(deleteCallback);
     setTitle(title.c_str());
-    if (auto close = mod_icons::create("close-icon.png", 24.f)) {
-        setCloseButtonSpr(close, close->getScale());
+    if (auto close = mod_icons::create("close-icon.png", 18.f)) {
+        setCloseButtonSpr(close, 1.f);
     }
 
-    m_scroll = ScrollLayer::create({390.f, m_listHeight});
-    m_scroll->setPosition({25.f, 25.f});
-    m_scroll->setID("layout-list");
+    m_scroll = createPopupList({360.f, m_listHeight}, {20.f, 25.f}, "layout-list"_spr);
     m_mainLayer->addChild(m_scroll);
     rebuildList();
     return true;
@@ -328,38 +342,38 @@ void LayoutListPopup::rebuildList() {
     auto content = m_scroll->m_contentLayer;
     content->removeAllChildren();
     constexpr float rowHeight = 72.f;
-    auto height = std::max(m_listHeight, static_cast<float>(m_names.size()) * rowHeight);
-    content->setContentSize({390.f, height});
-    content->setPositionY(m_listHeight - height);
+    auto const view = m_scroll->getContentSize();
+    auto const height = std::max(view.height, static_cast<float>(m_names.size()) * rowHeight);
+    content->setContentSize({view.width, height});
 
     if (m_names.empty()) {
         auto empty = Label::create("No saved layouts", "bigFont.fnt");
         empty->setScale(.45f);
         empty->setOpacity(150);
-        empty->setPosition({195.f, height / 2.f});
+        empty->setPosition({view.width / 2.f, height / 2.f});
         content->addChild(empty);
+        content->setPosition(CCPointZero);
         return;
     }
 
     for (size_t index = 0; index < m_names.size(); ++index) {
         auto const& name = m_names[index];
-        auto y = height - rowHeight / 2.f - static_cast<float>(index) * rowHeight;
-        auto row = CCMenu::create();
-        row->setPosition({0.f, 0.f});
-        row->setContentSize({390.f, rowHeight});
+        constexpr float y = rowHeight / 2.f;
+        auto row = createListRow({view.width, rowHeight}, height - static_cast<float>(index + 1) * rowHeight);
 
         auto card = CCScale9Sprite::create("GJ_square02.png");
-        card->setContentSize({382.f, 64.f});
-        card->setPosition({195.f, y});
+        card->setContentSize({view.width - 8.f, 64.f});
+        card->setPosition({view.width / 2.f, y});
         card->setColor(name == m_activeName ? ccColor3B {38, 112, 85} : ccColor3B {38, 34, 82});
         card->setOpacity(235);
         row->addChild(card, -2);
 
         auto label = Label::create(name, "bigFont.fnt");
+        label->setEmojiRegistry(EmojiRegistry::vanillaEmojis());
         label->setAnchorPoint({0.f, .5f});
         label->setPosition({18.f, y + 12.f});
         label->setScale(.44f);
-        label->setLimitLabelWidth(220.f, .44f, .2f);
+        label->setLimitLabelWidth(195.f, .44f, .2f);
         if (name == m_activeName) label->setColor({100, 255, 170});
         row->addChild(label);
 
@@ -375,7 +389,7 @@ void LayoutListPopup::rebuildList() {
             {92.f, 28.f}, 19.f, name == m_activeName ? ccColor3B {38, 112, 85} : ccColor3B {76, 52, 128}
         );
         auto apply = CCMenuItemSpriteExtra::create(applySprite, this, menu_selector(LayoutListPopup::onApply));
-        apply->setPosition({315.f, y + 13.f});
+        apply->setPosition({285.f, y + 13.f});
         apply->setUserObject(CCString::create(name));
         row->addChild(apply);
 
@@ -383,7 +397,7 @@ void LayoutListPopup::rebuildList() {
             "rename-icon.png", {30.f, 26.f}, 15.5f, {60, 52, 108}
         );
         auto rename = CCMenuItemSpriteExtra::create(renameSprite, this, menu_selector(LayoutListPopup::onRename));
-        rename->setPosition({286.f, y - 17.f});
+        rename->setPosition({256.f, y - 17.f});
         rename->setUserObject(CCString::create(name));
         row->addChild(rename);
 
@@ -391,7 +405,7 @@ void LayoutListPopup::rebuildList() {
             "copy-icon.png", {30.f, 26.f}, 18.f, {60, 52, 108}
         );
         auto copy = CCMenuItemSpriteExtra::create(copySprite, this, menu_selector(LayoutListPopup::onDuplicate));
-        copy->setPosition({326.f, y - 17.f});
+        copy->setPosition({296.f, y - 17.f});
         copy->setUserObject(CCString::create(name));
         row->addChild(copy);
 
@@ -399,12 +413,12 @@ void LayoutListPopup::rebuildList() {
             "trash-icon.png", {30.f, 26.f}, 18.f, {116, 52, 86}
         );
         auto trash = CCMenuItemSpriteExtra::create(trashSprite, this, menu_selector(LayoutListPopup::onDelete));
-        trash->setPosition({366.f, y - 17.f});
+        trash->setPosition({336.f, y - 17.f});
         trash->setUserObject(CCString::create(name));
         row->addChild(trash);
         content->addChild(row);
     }
-    m_scroll->scrollToTop();
+    content->setPosition({0.f, view.height - height});
 }
 
 void LayoutListPopup::onApply(CCObject* sender) {

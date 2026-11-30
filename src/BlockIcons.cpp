@@ -58,20 +58,31 @@ float frameScore(std::string const& name, CCSprite* sprite) {
     return score;
 }
 
-void inspectNode(CCNode* node, std::string& bestName, float& bestScore) {
-    if (!node) return;
+struct IconCandidate {
+    CCSprite* sprite = nullptr;
+    std::string name;
+    float score = -std::numeric_limits<float>::infinity();
+};
+
+void inspectNode(CCNode* node, IconCandidate& best, bool root = false) {
+    if (!node || (!root && !node->isVisible())) return;
+    // Do not mistake font glyphs for standalone sprites.
+    if (typeinfo_cast<CCLabelBMFont*>(node) || typeinfo_cast<Label*>(node)) return;
+    if (auto button = typeinfo_cast<CCMenuItemSprite*>(node)) {
+        inspectNode(button->getNormalImage(), best, true);
+        return;
+    }
     if (auto sprite = typeinfo_cast<CCSprite*>(node)) {
-        auto name = cachedName(sprite->displayFrame());
-        if (!name.empty()) {
+        if (auto frame = sprite->displayFrame(); frame && frame->getTexture()) {
+            auto name = cachedName(frame);
             auto score = frameScore(name, sprite);
-            if (score > bestScore) {
-                bestScore = score;
-                bestName = std::move(name);
+            if (score > best.score && score > -99999.f) {
+                best = {sprite, std::move(name), score};
             }
         }
     }
     for (auto child : CCArrayExt<CCNode*>(node->getChildren())) {
-        inspectNode(child, bestName, bestScore);
+        inspectNode(child, best);
     }
 }
 }
@@ -84,7 +95,7 @@ std::string frameForText(std::string_view value) {
     if (has("retry") || has("restart") || has("replay")) return "GJ_replayBtn_001.png";
     if (has("resume") || has("play-button") || has("playbtn")) return "GJ_playBtn2_001.png";
     if (has("option") || has("setting") || has("config")) return "GJ_optionsBtn_001.png";
-    if (has("jukebox") || has("music") || has("song")) return "GJ_musicOnBtn_001.png";
+    if (has("music") || has("song")) return "GJ_musicOnBtn_001.png";
     if (has("sfx") || has("sound") || has("volume") || has("mute")) return "GJ_sfxOnBtn_001.png";
     if (has("comment") || has("chat") || has("emote")) return "GJ_chatBtn_001.png";
     if (has("coin")) return "GJ_coinsIcon_001.png";
@@ -101,17 +112,27 @@ std::string frameForText(std::string_view value) {
 }
 
 std::string frameForNode(CCNode* node) {
-    std::string bestName;
-    auto bestScore = -std::numeric_limits<float>::infinity();
-    inspectNode(node, bestName, bestScore);
-    return bestScore > -99999.f ? bestName : std::string();
+    IconCandidate best;
+    inspectNode(node, best, true);
+    return best.name;
 }
 
 std::string frameForNodes(std::vector<CCNode*> const& nodes) {
-    std::string bestName;
-    auto bestScore = -std::numeric_limits<float>::infinity();
-    for (auto node : nodes) inspectNode(node, bestName, bestScore);
-    return bestScore > -99999.f ? bestName : std::string();
+    IconCandidate best;
+    for (auto node : nodes) inspectNode(node, best, true);
+    return best.name;
+}
+
+CCSprite* previewForNodes(std::vector<CCNode*> const& nodes) {
+    IconCandidate best;
+    for (auto node : nodes) inspectNode(node, best, true);
+    if (!best.sprite) return nullptr;
+    auto icon = CCSprite::createWithSpriteFrame(best.sprite->displayFrame());
+    if (!icon) return nullptr;
+    icon->setColor(best.sprite->getColor());
+    icon->setFlipX(best.sprite->isFlipX());
+    icon->setFlipY(best.sprite->isFlipY());
+    return icon;
 }
 
 CCSprite* create(std::string_view text, float maxSize) {

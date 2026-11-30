@@ -33,9 +33,8 @@ bool AdvancedTransformPopup::init(
     m_callback = std::move(callback);
     m_opacityAvailable = opacity.has_value();
     setTitle("Advanced transform");
-    if (auto close = mod_icons::create("close-icon.png", 24.f)) {
-        // Geode replaces the sprite's existing scale unless it is passed here.
-        setCloseButtonSpr(close, close->getScale());
+    if (auto close = mod_icons::create("close-icon.png", 18.f)) {
+        setCloseButtonSpr(close, 1.f);
     }
 
     auto subtitle = Label::create("EDIT THE SELECTED BLOCK'S VISUAL TRANSFORM", "chatFont.fnt");

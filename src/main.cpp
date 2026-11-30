@@ -1,13 +1,9 @@
 #include <Geode/Geode.hpp>
-#include <Geode/binding/FMODAudioEngine.hpp>
-#include <Geode/modify/CustomSongWidget.hpp>
-#include <Geode/modify/LoadingLayer.hpp>
+#include <Geode/binding/CustomSongWidget.hpp>
 #include <Geode/modify/PauseLayer.hpp>
-#include <Geode/modify/PlayLayer.hpp>
 #include <Geode/ui/Label.hpp>
 #include <Geode/utils/Keyboard.hpp>
-#include <Geode/utils/web.hpp>
-#include <hiimjustin000.demons_in_between/include/DemonsInBetweenAPI.hpp>
+#include <Geode/utils/NodeIDs.hpp>
 
 #include "LayoutProfilePopups.hpp"
 #include "LayoutProfiles.hpp"
@@ -15,16 +11,11 @@
 #include "HiddenBlocks.hpp"
 #include "HiddenBlocksPopup.hpp"
 #include "BlockIcons.hpp"
-#include "GlobedPlayerCountNode.hpp"
-#include "GlobalDemonlistRankAPI.hpp"
-#include "Sha256.hpp"
-#include "UpdatePopup.hpp"
 #include "ModIcons.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <filesystem>
 #include <functional>
 #include <map>
 #include <limits>
@@ -40,152 +31,16 @@ using namespace geode::prelude;
 namespace {
 constexpr char const* EDITOR_ID = "pause-menu-editor";
 constexpr char const* CARDS_ID = "pause-menu-cards";
-constexpr char const* UPDATE_MANIFEST_URL =
-    "https://pause-menu-studio.vercel.app/update.json";
-constexpr char const* UPDATE_USER_AGENT = "Pause-Menu-Studio-Updater/4.7.0";
-constexpr char const* UPDATE_CACHE_KEY = "available-update-version";
 constexpr float GRID = 5.f;
 constexpr int LAYOUT_SCHEMA = 2;
-constexpr std::array<std::string_view, 4> INFO_CARD_IDS {
-    "level-card", "song-card", "coins-card", "difficulty-card"
+constexpr std::array<std::string_view, 3> INFO_CARD_IDS {
+    "level-card", "song-card", "difficulty-card"
 };
 
-std::map<int, LadderDemon> g_dibDemons;
-bool g_startupUpdateCheckStarted = false;
-bool g_updateSoundPlayedThisLaunch = false;
-std::optional<std::string> g_cachedAvailableUpdateVersion;
-
-struct UpdateCandidate {
-    VersionInfo version;
-    std::string url;
-    std::string digest;
-    std::string releaseNotes;
-};
-
-struct ParsedUpdateManifest {
-    bool valid = false;
-    std::optional<UpdateCandidate> candidate;
-};
-
-ParsedUpdateManifest updateCandidateFromManifest(matjson::Value const& manifest) {
-    auto tag = manifest.get<std::string>("version");
-    auto url = manifest.get<std::string>("url");
-    auto digest = manifest.get<std::string>("digest");
-    if (tag.isErr() || url.isErr() || digest.isErr()) return {};
-
-    auto version = VersionInfo::parse(tag.unwrap());
-    auto const expectedURLPrefix =
-        "https://github.com/BANANCHIKIREAL/pause-menu-studio/releases/download/";
-    auto const validURL = url.unwrap().starts_with(expectedURLPrefix) && url.unwrap().ends_with(".geode");
-    auto const validDigest = digest.unwrap().size() == 71 && digest.unwrap().starts_with("sha256:");
-    if (version.isErr() || !validURL || !validDigest) return {};
-    if (version.unwrap() <= Mod::get()->getVersion()) return {true, std::nullopt};
-
-    auto releaseNotes = manifest.get<std::string>("release_notes");
-    return {
-        true,
-        UpdateCandidate {
-            version.unwrap(),
-            url.unwrap(),
-            digest.unwrap(),
-            releaseNotes.isOk() ? releaseNotes.unwrap() : std::string()
-        }
-    };
+bool isEditorUI(CCNode* node) {
+    static auto const toggleID = "editor-toggle-button"_spr;
+    return node && (node->getID() == EDITOR_ID || node->getID() == toggleID);
 }
-
-void rememberAvailableUpdate(std::optional<UpdateCandidate> const& candidate) {
-    auto value = candidate ? candidate->version.toVString() : std::string();
-    g_cachedAvailableUpdateVersion = value;
-    Mod::get()->setSavedValue<std::string>(UPDATE_CACHE_KEY, value);
-}
-
-std::string cachedAvailableUpdateVersion() {
-    if (g_cachedAvailableUpdateVersion.has_value()) return *g_cachedAvailableUpdateVersion;
-    auto cached = Mod::get()->getSavedValue<std::string>(UPDATE_CACHE_KEY, "");
-    auto version = VersionInfo::parse(cached);
-    if (version.isOk() && version.unwrap() > Mod::get()->getVersion()) {
-        g_cachedAvailableUpdateVersion = version.unwrap().toVString();
-    } else {
-        g_cachedAvailableUpdateVersion = std::string();
-        if (!cached.empty()) Mod::get()->setSavedValue<std::string>(UPDATE_CACHE_KEY, "");
-    }
-    return *g_cachedAvailableUpdateVersion;
-}
-
-TaskHolder<web::WebResponse>& startupUpdateRequest() {
-    static TaskHolder<web::WebResponse> request;
-    return request;
-}
-
-void showLoadingUpdateBanner(
-    CCNode* banner,
-    CCLabelBMFont* label,
-    std::string const& version
-) {
-    if (!banner || !label || version.empty()) return;
-    if (
-        !Mod::get()->getSettingValue<bool>("check-updates-on-startup") ||
-        !Mod::get()->getSettingValue<bool>("show-update-loading-banner")
-    ) {
-        banner->setVisible(false);
-        return;
-    }
-    auto const message = fmt::format("UPDATE {} AVAILABLE", version);
-    // ensureStartupUpdateUI can run once from LoadingLayer::init and again when
-    // the mod attaches to an already active loading screen. Never restart the
-    // same toast or show it twice on that screen.
-    if (label->getString() == message) return;
-    label->setString(message.c_str());
-    auto scale = .30f;
-    auto const availableWidth = banner->getContentWidth() - 48.f;
-    auto const textWidth = label->getContentWidth();
-    if (textWidth * scale > availableWidth && textWidth > .001f) {
-        scale = availableWidth / textWidth;
-    }
-    label->setScale(scale);
-
-    if (
-        Mod::get()->getSettingValue<bool>("play-update-sound") &&
-        !g_updateSoundPlayedThisLaunch
-    ) {
-        auto const soundPath = Mod::get()->getResourcesDir() / "update-chime.ogg";
-        if (std::filesystem::exists(soundPath)) {
-            FMODAudioEngine::get()->playEffect(soundPath.string(), 1.f, 0.f, .62f);
-            g_updateSoundPlayedThisLaunch = true;
-        }
-    }
-
-    constexpr int toastActionTag = 0x504D54;
-    auto const screen = CCDirector::sharedDirector()->getWinSize();
-    auto const hiddenPosition = ccp(screen.width / 2.f, screen.height + banner->getContentHeight());
-    auto const shownPosition = ccp(
-        screen.width / 2.f,
-        screen.height - banner->getContentHeight() / 2.f - 5.f
-    );
-    banner->stopActionByTag(toastActionTag);
-    banner->setPosition(hiddenPosition);
-    banner->setScale(.96f);
-    banner->setVisible(true);
-    auto action = CCSequence::create(
-        CCSpawn::create(
-            CCEaseBackOut::create(CCMoveTo::create(.42f, shownPosition)),
-            CCEaseSineOut::create(CCScaleTo::create(.42f, 1.f)),
-            nullptr
-        ),
-        CCDelayTime::create(3.2f),
-        CCSpawn::create(
-            CCEaseSineIn::create(CCMoveTo::create(.32f, hiddenPosition)),
-            CCEaseSineIn::create(CCScaleTo::create(.32f, .97f)),
-            nullptr
-        ),
-        CCHide::create(),
-        nullptr
-    );
-    action->setTag(toastActionTag);
-    banner->runAction(action);
-}
-
-std::string stableLevelName(PlayLayer* play, GJGameLevel* level);
 
 std::string presetName() {
     return Mod::get()->getSettingValue<std::string>("preset");
@@ -211,7 +66,6 @@ std::string pauseModeKey() {
 }
 
 std::string layoutModeKey() {
-    if (!Mod::get()->getSettingValue<bool>("separate-mode-layouts")) return "normal";
     return pauseModeKey();
 }
 
@@ -284,6 +138,9 @@ std::string nodePath(CCNode* node) {
     std::vector<std::string> parts;
     for (auto current = node; current && !typeinfo_cast<PauseLayer*>(current); current = current->getParent()) {
         auto id = current->getID();
+        // GD 2.2091 inserts this wrapper around the existing pause controls.
+        // Don't let it invalidate the layout paths saved before the upgrade.
+        if (id == "main-layer" && typeinfo_cast<PauseLayer*>(current->getParent())) continue;
         if (!id.empty()) {
             parts.push_back(id);
             continue;
@@ -305,9 +162,6 @@ std::string nodePath(CCNode* node) {
 }
 
 std::string nodeKey(CCNode* node) {
-    if (node && node->getID() == "editor-toggle-button") {
-        return positionNamespace() + "/persistent-editor-toggle-button";
-    }
     auto generation = Mod::get()->getSavedValue<int64_t>(layoutGenerationStorageKey(), 0);
     std::string result = positionNamespace() + "/generation-" + std::to_string(generation);
     return result + nodePath(node);
@@ -337,20 +191,23 @@ bool setNodeOpacity(CCNode* node, int opacity) {
 
 void setEditableNodeScale(CCNode* node, float scaleX, float scaleY) {
     if (!node) return;
-    node->setScaleX(scaleX);
-    node->setScaleY(scaleY);
     if (auto button = typeinfo_cast<CCMenuItemSpriteExtra*>(node)) {
-        // CCMenuItemSpriteExtra::unselected restores m_baseScale after its
-        // press animation. Keep that internal value in sync with the editor,
-        // otherwise clicking a resized button restores its old size.
+        // The stock press animation writes a uniform scale and can overwrite
+        // a saved X/Y transform. Keep stock animation on untouched buttons.
+        if (std::abs(button->m_baseScale - scaleX) > .001f ||
+            std::abs(button->m_baseScale - scaleY) > .001f) {
+            button->m_animationEnabled = false;
+        }
         button->m_baseScale = scaleX;
     }
+    node->setScaleX(scaleX);
+    node->setScaleY(scaleY);
 }
 
 bool isInformationCard(CCNode* node) {
     if (!node) return false;
     auto const id = node->getID();
-    return id == "song-card" || id == "level-card" || id == "coins-card" || id == "difficulty-card";
+    return std::ranges::find(INFO_CARD_IDS, id) != INFO_CARD_IDS.end();
 }
 
 std::string informationCardPath(std::string_view id) {
@@ -396,7 +253,7 @@ void savePosition(CCNode* node) {
 }
 
 void restorePositions(CCNode* node, CCNode* skip = nullptr) {
-    if (!node || node == skip || node->getID() == EDITOR_ID) return;
+    if (!node || node == skip || isEditorUI(node)) return;
     auto mod = Mod::get();
     auto keyX = xKey(node);
     auto keyY = yKey(node);
@@ -422,15 +279,15 @@ void restorePositions(CCNode* node, CCNode* skip = nullptr) {
     if (mod->hasSavedValue(zOrderKey(node))) {
         node->_setZOrder(mod->getSavedValue<int>(zOrderKey(node)));
     }
-    // Cards are logical blocks. Their internal Jukebox and difficulty nodes
-    // rebuild themselves and must never receive old per-child editor offsets.
+    // Cards are logical blocks. Their internal nodes do not have
+    // independent editor transforms.
     if (isInformationCard(node)) return;
     for (auto child : CCArrayExt<CCNode*>(node->getChildren())) restorePositions(child, skip);
     node->sortAllChildren();
 }
 
 void applyHiddenVisibility(CCNode* node, std::unordered_set<std::string> const& paths) {
-    if (!node || node->getID() == EDITOR_ID) return;
+    if (!node || isEditorUI(node)) return;
     if (!typeinfo_cast<PauseLayer*>(node) && paths.contains(nodePath(node))) {
         node->setVisible(false);
     }
@@ -462,7 +319,7 @@ struct HiddenSnapshotInfo {
 };
 
 void captureResetPositions(CCNode* node, CCNode* owner, std::vector<InitialPosition>& positions) {
-    if (!node || node->getID() == EDITOR_ID) return;
+    if (!node || isEditorUI(node)) return;
     // RESET must only touch nodes moved by this mod. Capturing every child also
     // captures the internal sprites of animated texture-pack buttons and can
     // tear those animations apart when their positions are restored.
@@ -488,7 +345,7 @@ void captureCurrentSnapshot(
     pause_menu_studio::profiles::Snapshot& snapshot,
     std::unordered_map<std::string, HiddenSnapshotInfo> const& hiddenMembership
 ) {
-    if (!node || node->getID() == EDITOR_ID) return;
+    if (!node || isEditorUI(node)) return;
     if (
         node != owner &&
         Mod::get()->hasSavedValue(xKey(node)) &&
@@ -531,6 +388,7 @@ bool isEditorContainer(CCNode* node) {
         typeinfo_cast<CCScene*>(node) ||
         typeinfo_cast<CCMenu*>(node) ||
         typeinfo_cast<CCLayer*>(node) ||
+        (node->getID() == "main-layer" && typeinfo_cast<PauseLayer*>(node->getParent())) ||
         node->getID() == CARDS_ID;
 }
 
@@ -549,37 +407,7 @@ CCNode* findByLogicalID(CCNode* root, std::string_view wanted) {
     return nullptr;
 }
 
-void fixJukeboxDiscPosition(CCNode* root) {
-    auto widget = typeinfo_cast<CustomSongWidget*>(
-        hasLogicalID(root, "song-card") ? root : findByLogicalID(root, "song-card")
-    );
-    if (!widget) return;
-    auto disc = findByLogicalID(widget, "nong-pin");
-    if (!disc) return;
-
-    CCNode* pinMenu = nullptr;
-    for (auto current = disc->getParent(); current && current != widget; current = current->getParent()) {
-        if (hasLogicalID(current, "nong-menu")) pinMenu = current;
-    }
-    if (!pinMenu || !widget->m_bgSpr) return;
-
-    // Jukebox places nong-menu from the song-label position and nong-pin is a
-    // sprite nested inside nong-button. Moving the menu origin directly to the
-    // frame corner therefore preserves a title-dependent child offset. Shift
-    // the menu by the actual visible disc-center delta instead.
-    auto worldTopLeft = widget->m_bgSpr->convertToWorldSpace({
-        0.f, widget->m_bgSpr->getContentHeight()
-    });
-    auto worldDiscCenter = disc->convertToWorldSpace(disc->getContentSize() / 2.f);
-    auto menuParent = pinMenu->getParent();
-    if (!menuParent) return;
-    auto worldMenuPosition = menuParent->convertToWorldSpace(pinMenu->getPosition());
-    pinMenu->setPosition(menuParent->convertToNodeSpace(
-        worldMenuPosition + worldTopLeft - worldDiscCenter
-    ));
-}
-
-void alignJukeboxSongBlock(CCNode* root) {
+void alignSongCard(CCNode* root) {
     auto widget = typeinfo_cast<CustomSongWidget*>(
         hasLogicalID(root, "song-card") ? root : findByLogicalID(root, "song-card")
     );
@@ -588,8 +416,7 @@ void alignJukeboxSongBlock(CCNode* root) {
     auto cards = widget->getParent();
     if (!cards || cards->getID() != CARDS_ID) return;
 
-    // A manually positioned music block belongs to the user's layout. Only
-    // stabilize the default position after Jukebox rebuilds the widget.
+    // A manually positioned song card keeps its saved position.
     if (Mod::get()->hasSavedValue(xKey(widget)) && Mod::get()->hasSavedValue(yKey(widget))) return;
 
     auto visibleBounds = [&] {
@@ -621,7 +448,7 @@ void alignJukeboxSongBlock(CCNode* root) {
         bounds = visibleBounds();
     }
 
-    // The cards below reach y=52 at most. Keeping the real Jukebox background
+    // The cards below reach y=52 at most. Keeping the song background
     // above y=57 prevents its title from covering the level-name card when the
     // pause layer is destroyed and created again.
     auto const centerX = (bounds[0] + bounds[2]) / 2.f;
@@ -629,7 +456,6 @@ void alignJukeboxSongBlock(CCNode* root) {
         cards->getContentWidth() / 2.f - centerX,
         57.f - bounds[1],
     });
-    fixJukeboxDiscPosition(widget);
 }
 
 void detachSongCardDownloadDelegate(CCNode* root) {
@@ -639,8 +465,8 @@ void detachSongCardDownloadDelegate(CCNode* root) {
 
     // PauseLayer::onQuit resets FMOD before the pause layer and its custom song
     // card are destroyed. During that reset MusicDownloadManager broadcasts a
-    // song-state update, so a still-registered card can enter Jukebox while the
-    // PlayLayer is already being torn down. Detach only our song card before
+    // song-state update while the PlayLayer is being torn down.
+    // Detach only our song card before
     // the real quit path; its destructor may safely repeat this removal later.
     widget->stopAllActions();
     if (auto manager = MusicDownloadManager::sharedState()) {
@@ -656,7 +482,7 @@ bool hasAncestorWithLogicalID(CCNode* node, CCNode* owner, std::string_view want
 }
 
 CCNode* findDeepest(CCNode* root, CCPoint world) {
-    if (!root || !root->isVisible() || root->getID() == EDITOR_ID) return nullptr;
+    if (!root || !root->isVisible() || isEditorUI(root)) return nullptr;
     auto children = root->getChildren();
     if (children) {
         for (int index = static_cast<int>(children->count()) - 1; index >= 0; --index) {
@@ -674,8 +500,7 @@ CCNode* promoteSelection(CCNode* node, PauseLayer* owner) {
     // The information widgets are single logical controls. Selecting a button,
     // label, flame, or icon inside one must move the whole widget.
     for (auto current = node; current && current != owner; current = current->getParent()) {
-        auto const id = current->getID();
-        if (id == "song-card" || id == "level-card" || id == "coins-card" || id == "difficulty-card") {
+        if (isInformationCard(current)) {
             return current;
         }
     }
@@ -688,7 +513,7 @@ CCNode* promoteSelection(CCNode* node, PauseLayer* owner) {
         if (typeinfo_cast<CCMenuItem*>(current)) return current;
     }
     for (auto current = node; current && current != owner; current = current->getParent()) {
-        if (!current->getID().empty() && current->getID() != CARDS_ID) return current;
+        if (!current->getID().empty() && !isEditorContainer(current)) return current;
     }
     return node;
 }
@@ -699,29 +524,16 @@ std::vector<CCNode*> logicalSelection(CCNode* hit, PauseLayer* owner) {
     auto volumeGroup = [&](char const* type) -> std::vector<CCNode*> {
         auto sliderID = std::string(type) + "-slider";
         auto labelID = std::string(type) + "-label";
-        auto labelMenuID = std::string(type) + "-label-menu";
-        auto inputID = std::string(type) + "-input";
-        auto percentID = std::string(type) + "-percent-label";
-        auto muteMenuID = std::string(type) + "-mute-menu";
-        auto muteID = std::string(type) + "-mute-toggle";
         auto belongs =
             hasAncestorWithLogicalID(hit, owner, sliderID) ||
-            hasAncestorWithLogicalID(hit, owner, labelID) ||
-            hasAncestorWithLogicalID(hit, owner, labelMenuID) ||
-            hasAncestorWithLogicalID(hit, owner, inputID) ||
-            hasAncestorWithLogicalID(hit, owner, percentID) ||
-            hasAncestorWithLogicalID(hit, owner, muteMenuID) ||
-            hasAncestorWithLogicalID(hit, owner, muteID);
+            hasAncestorWithLogicalID(hit, owner, labelID);
         if (!belongs) return {};
 
         std::vector<CCNode*> members;
         if (auto slider = findByLogicalID(owner, sliderID)) members.push_back(slider);
-        if (auto labelMenu = findByLogicalID(owner, labelMenuID)) {
-            members.push_back(labelMenu);
-        } else if (auto label = findByLogicalID(owner, labelID); label && label->isVisible()) {
+        if (auto label = findByLogicalID(owner, labelID); label && label->isVisible()) {
             members.push_back(label);
         }
-        if (auto muteMenu = findByLogicalID(owner, muteMenuID)) members.push_back(muteMenu);
         return members;
     };
 
@@ -732,7 +544,7 @@ std::vector<CCNode*> logicalSelection(CCNode* hit, PauseLayer* owner) {
 }
 
 void collectSelectableHits(CCNode* root, CCPoint world, std::vector<CCNode*>& hits) {
-    if (!root || !root->isVisible() || root->getID() == EDITOR_ID) return;
+    if (!root || !root->isVisible() || isEditorUI(root)) return;
     auto children = root->getChildren();
     if (children) {
         for (int index = static_cast<int>(children->count()) - 1; index >= 0; --index) {
@@ -764,57 +576,6 @@ std::vector<std::vector<CCNode*>> logicalSelectionsAt(PauseLayer* owner, CCPoint
     return result;
 }
 
-void stabilizeBetterVolumeSliderGeometry(CCNode* root) {
-    if (!root || !Loader::get()->getLoadedMod("nwo5.better_volume")) return;
-    for (auto id : {std::string_view("music-slider"), std::string_view("sfx-slider")}) {
-        auto slider = typeinfo_cast<Slider*>(findByLogicalID(root, id));
-        if (
-            !slider || !slider->isVisible() || !slider->m_groove ||
-            !slider->m_touchLogic || !slider->m_touchLogic->m_thumb
-        ) continue;
-
-        auto thumb = slider->m_touchLogic->m_thumb;
-        auto thumbParent = thumb->getParent();
-        if (!thumbParent) continue;
-        auto grooveCenter = slider->m_groove->convertToWorldSpace(slider->m_groove->getContentSize() / 2.f);
-        auto thumbCenter = thumbParent->convertToWorldSpace(thumb->getPosition());
-        if (std::abs(thumbCenter.y - grooveCenter.y) <= 2.f) continue;
-
-        // Menu animation mods may animate the technical thumb node separately
-        // from its groove. Rebuild only slider geometry, then put the thumb on
-        // the groove's world-space centerline without stopping sprite actions.
-        slider->setValue(slider->getValue());
-        slider->updateBar();
-        auto target = thumbParent->convertToNodeSpace(grooveCenter);
-        thumb->setPositionY(target.y);
-    }
-}
-
-class VolumeGeometryGuard final : public CCNode {
-public:
-    static VolumeGeometryGuard* create(CCNode* owner) {
-        auto ret = new VolumeGeometryGuard();
-        if (ret && ret->init(owner)) { ret->autorelease(); return ret; }
-        CC_SAFE_DELETE(ret);
-        return nullptr;
-    }
-
-    bool init(CCNode* owner) {
-        if (!CCNode::init() || !owner) return false;
-        m_owner = owner;
-        setID("better-volume-geometry-guard");
-        scheduleUpdateWithPriority(std::numeric_limits<int>::max());
-        return true;
-    }
-
-    void update(float) override {
-        stabilizeBetterVolumeSliderGeometry(m_owner);
-    }
-
-private:
-    CCNode* m_owner = nullptr;
-};
-
 GJFeatureState featureStateForLevel(GJGameLevel* level) {
     if (!level) return GJFeatureState::None;
     if (level->m_isEpic >= 3) return GJFeatureState::Mythic;
@@ -824,162 +585,7 @@ GJFeatureState featureStateForLevel(GJGameLevel* level) {
     return GJFeatureState::None;
 }
 
-CCSprite* createGDDPDifficulty(GJGameLevel* level) {
-    auto gddp = Loader::get()->getLoadedMod("minemaker0430.gddp_integration");
-    if (!gddp || !level || !gddp->getSettingValue<bool>("custom-difficulty-faces")) return nullptr;
-
-    auto const activeOutsideMenu =
-        gddp->getSavedValue<bool>("in-gddp", false) ||
-        gddp->getSettingValue<bool>("show-outside-menus");
-    if (!activeOutsideMenu) return nullptr;
-
-    auto data = gddp->getSavedValue<matjson::Value>("cached-data");
-    auto const levelID = std::to_string(level->m_levelID.value());
-    if (!data.isObject() || !data["level-data"].contains(levelID)) return nullptr;
-
-    auto const difficulty = data["level-data"][levelID]["difficulty"].as<int>().unwrapOr(0);
-    auto spriteName = data["main"][difficulty]["sprite"].asString().unwrapOr("DP_Unknown");
-    auto usesGDDPPlusFire =
-        level->m_isEpic == 1 &&
-        gddp->getSettingValue<bool>("replace-epic");
-    if (usesGDDPPlusFire) {
-        auto const plusSprite = data["main"][difficulty]["plusSprite"].asString().unwrapOr("");
-        if (plusSprite.empty()) usesGDDPPlusFire = false;
-        else spriteName = plusSprite;
-    }
-    if (spriteName == "DP_Invisible") return nullptr;
-
-    auto const frame = gddp->expandSpriteName(spriteName + ".png");
-    auto customFace = CCSprite::createWithSpriteFrameName(frame.data());
-    if (!customFace) return nullptr;
-
-    auto nativeDifficulty = GJGameLevel::demonIconForDifficulty(
-        static_cast<DemonDifficultyType>(level->m_demonDifficulty)
-    );
-    auto ratingEffect = GJDifficultySprite::create(nativeDifficulty, GJDifficultyName::Short);
-    if (!ratingEffect) return nullptr;
-
-    // Match GDDP's own LevelInfoLayer composition: hide the native face while
-    // keeping its non-cascading Featured/Epic/Legendary/Mythic child effect,
-    // then render GDDP's exact face above it. Plus frames already contain fire.
-    ratingEffect->updateFeatureState(
-        usesGDDPPlusFire ? GJFeatureState::None : featureStateForLevel(level)
-    );
-    ratingEffect->setOpacity(0);
-    ratingEffect->setID("gddp-rating-effect");
-    auto const faceSize = customFace->getContentSize();
-    // GDDP places its custom face at nativePosition + { 0.25, 30 } with
-    // anchor { 0.5, 1 }. Reproduce that exact relationship inside our face
-    // sprite so the native rating fire wraps the visible GDDP face instead of
-    // floating six points above it (GDDP faces are 43x48 logical points).
-    ratingEffect->setAnchorPoint({.5f, .5f});
-    ratingEffect->setPosition({
-        faceSize.width / 2.f - .25f,
-        faceSize.height - 30.f,
-    });
-    customFace->addChild(ratingEffect, -1);
-    customFace->setID("gddp-difficulty");
-    return customFace;
-}
-
-CCSprite* createDIBDifficulty(GJGameLevel* level) {
-    auto dib = Loader::get()->getLoadedMod("hiimjustin000.demons_in_between");
-    if (!dib || !level || !dib->getSettingValue<bool>("enable-difficulties")) return nullptr;
-    if (level->m_stars.value() < 10) return nullptr;
-
-    auto found = g_dibDemons.find(level->m_levelID.value());
-    if (found == g_dibDemons.end()) return nullptr;
-
-    auto state = level->m_featured != 0
-        ? static_cast<GJFeatureState>(level->m_isEpic + 1)
-        : GJFeatureState::None;
-    if (state == GJFeatureState::Legendary && !dib->getSettingValue<bool>("enable-legendary")) {
-        state = GJFeatureState::None;
-    }
-    if (state == GJFeatureState::Mythic && !dib->getSettingValue<bool>("enable-mythic")) {
-        state = GJFeatureState::None;
-    }
-
-    auto const suffix = state == GJFeatureState::Legendary
-        ? "_4"
-        : state == GJFeatureState::Mythic ? "_5" : "";
-    auto const frame = dib->expandSpriteName(fmt::format(
-        "DIB_{:02d}{}_btn_001.png", found->second.difficulty, suffix
-    ));
-    auto sprite = CCSprite::createWithSpriteFrameName(frame.data());
-    if (sprite) sprite->setID("between-difficulty-sprite");
-    return sprite;
-}
-
-CCSprite* createMoreDifficultiesDifficulty(GJGameLevel* level) {
-    auto moreDifficulties = Loader::get()->getLoadedMod("uproxide.more_difficulties");
-    if (!moreDifficulties || !level) return nullptr;
-
-    std::string spriteName;
-    auto const levelID = level->m_levelID.value();
-    if (levelID == 79669868) {
-        spriteName = "MD_DifficultyCP.png";
-    } else if (levelID == 137147681) {
-        spriteName = "MD_DifficultyYO.png";
-    } else {
-        auto const ratedStars = level->m_stars.value();
-        auto const displayedStars = ratedStars != 0 ? ratedStars : level->m_starsRequested;
-        if (displayedStars != 4 && displayedStars != 7 && displayedStars != 9) return nullptr;
-
-        auto const enabled = displayedStars == 4
-            ? moreDifficulties->getSavedValue<bool>("casual", true)
-            : displayedStars == 7
-                ? moreDifficulties->getSavedValue<bool>("tough", true)
-                : moreDifficulties->getSavedValue<bool>("cruel", true);
-        if (!enabled) return nullptr;
-
-        std::string suffix;
-        auto const legacy = moreDifficulties->getSettingValue<bool>("legacy-difficulties");
-        auto const godlike = moreDifficulties->getSettingValue<bool>("godlike-faces");
-        if (legacy && !godlike) {
-            suffix = "_Legacy";
-        } else if (!legacy && godlike) {
-            if (level->m_isEpic == 2) suffix = "_Legendary";
-            else if (level->m_isEpic == 3) suffix = "_Mythic";
-        }
-        spriteName = fmt::format("MD_Difficulty0{}{}.png", displayedStars, suffix);
-    }
-
-    auto const frame = moreDifficulties->expandSpriteName(spriteName);
-    auto customFace = CCSprite::createWithSpriteFrameName(frame.data());
-    if (!customFace) return nullptr;
-
-    // More Difficulties replaces only the native face in LevelInfoLayer. Keep
-    // GD's hidden difficulty node behind the exact custom frame so its
-    // Featured/Epic/Legendary/Mythic effect remains visible in our card too.
-    auto nativeDifficulty = level->getAverageDifficulty();
-    if (static_cast<int>(level->m_demon) != 0) {
-        nativeDifficulty = GJGameLevel::demonIconForDifficulty(
-            static_cast<DemonDifficultyType>(level->m_demonDifficulty)
-        );
-    }
-    auto ratingEffect = GJDifficultySprite::create(nativeDifficulty, GJDifficultyName::Short);
-    if (ratingEffect) {
-        ratingEffect->updateFeatureState(featureStateForLevel(level));
-        ratingEffect->setOpacity(0);
-        ratingEffect->setID("more-difficulties-rating-effect");
-        ratingEffect->setPosition(customFace->getContentSize() / 2.f);
-        customFace->addChild(ratingEffect, -1);
-    }
-    customFace->setID("more-difficulties-sprite");
-    return customFace;
-}
-
 CCNode* createDifficultyVisual(GJGameLevel* level) {
-    auto gddp = createGDDPDifficulty(level);
-    auto dibMod = Loader::get()->getLoadedMod("hiimjustin000.demons_in_between");
-    auto const dibOverridesGDDP = dibMod && dibMod->getSettingValue<bool>("gddp-integration-override");
-
-    if (gddp && !dibOverridesGDDP) return gddp;
-    if (auto dib = createDIBDifficulty(level)) return dib;
-    if (gddp) return gddp;
-    if (auto moreDifficulties = createMoreDifficultiesDifficulty(level)) return moreDifficulties;
-
     auto difficulty = level->getAverageDifficulty();
     if (
         difficulty <= static_cast<int>(GJDifficulty::Auto) &&
@@ -1000,9 +606,7 @@ CCNode* createDifficultyVisual(GJGameLevel* level) {
         );
     }
     auto icon = GJDifficultySprite::create(difficulty, GJDifficultyName::Short);
-    // Call updateFeatureState directly: GodlikeFaces hooks this exact method
-    // to swap its Legendary/Mythic face while GD creates the matching fire.
-    icon->updateFeatureState(featureStateForLevel(level));
+    if (icon) icon->updateFeatureState(featureStateForLevel(level));
     return icon;
 }
 
@@ -1055,6 +659,9 @@ CCScale9Sprite* panel(CCSize size) {
 
 bool editorKeyboardShortcutsBlocked(CCNode* node) {
     if (!node || !node->isVisible()) return false;
+    if (auto input = typeinfo_cast<TextInput*>(node); input && input->isFocused()) {
+        return true;
+    }
     if (auto input = typeinfo_cast<CCTextInputNode*>(node); input && input->m_selected) {
         return true;
     }
@@ -1080,139 +687,7 @@ void addLabel(CCNode* parent, std::string const& text, CCPoint pos, float scale,
     parent->addChild(label);
 }
 
-class DemonRankNode final : public CCNode {
-public:
-    static DemonRankNode* create(GJGameLevel* level) {
-        auto ret = new DemonRankNode();
-        if (ret && ret->init(level)) { ret->autorelease(); return ret; }
-        CC_SAFE_DELETE(ret);
-        return nullptr;
-    }
-
-private:
-    TaskHolder<web::WebResponse> m_request;
-    ListenerHandle m_globalListener;
-    CCLabelBMFont* m_aredlLabel = nullptr;
-    CCLabelBMFont* m_globalLabel = nullptr;
-    std::optional<int> m_aredlPosition;
-    std::optional<int> m_globalPosition;
-    std::string m_aredlSource = "AREDL";
-    int m_levelID = 0;
-
-    void refreshLabels() {
-        auto const hasAredl = m_aredlPosition.has_value();
-        auto const hasGlobal = m_globalPosition.has_value();
-        m_aredlLabel->setVisible(hasAredl);
-        m_globalLabel->setVisible(hasGlobal);
-        if (!hasAredl && !hasGlobal) return;
-
-        if (hasAredl) {
-            m_aredlLabel->setString(fmt::format(
-                "#{} {}", *m_aredlPosition, m_aredlSource
-            ).c_str());
-        }
-        if (hasGlobal) {
-            m_globalLabel->setString(fmt::format("#{} GLOBAL", *m_globalPosition).c_str());
-        }
-
-        auto const aredlWidth = hasAredl ? m_aredlLabel->getContentWidth() : 0.f;
-        auto const globalWidth = hasGlobal ? m_globalLabel->getContentWidth() : 0.f;
-        constexpr float maxScale = .55f;
-        constexpr float gap = 3.f;
-        auto const availableWidth = getContentWidth() - 6.f;
-        auto const rawWidth = aredlWidth + globalWidth;
-        auto const scale = std::min(maxScale, availableWidth / std::max(rawWidth, 1.f));
-        auto const actualGap = hasAredl && hasGlobal ? gap : 0.f;
-        auto const totalWidth = rawWidth * scale + actualGap;
-        auto x = (getContentWidth() - totalWidth) / 2.f;
-
-        if (hasAredl) {
-            auto const width = aredlWidth * scale;
-            m_aredlLabel->setScale(scale);
-            m_aredlLabel->setPosition({ x + width / 2.f, 5.f });
-            x += width + actualGap;
-        }
-        if (hasGlobal) {
-            auto const width = globalWidth * scale;
-            m_globalLabel->setScale(scale);
-            m_globalLabel->setPosition({ x + width / 2.f, 5.f });
-        }
-    }
-
-    void applyGlobalResult(
-        bananchikireal::global_demonlist_rank::PlacementResult const& result
-    ) {
-        if (result.levelID != m_levelID) return;
-        using bananchikireal::global_demonlist_rank::PlacementState;
-        if (result.state == PlacementState::Listed && result.placement) {
-            m_globalPosition = *result.placement;
-        }
-        else if (result.state == PlacementState::Unlisted || result.state == PlacementState::Error) {
-            m_globalPosition.reset();
-        }
-        refreshLabels();
-    }
-
-    bool init(GJGameLevel* level) {
-        if (!CCNode::init() || !level) return false;
-        setID("demonlist-rank");
-        setContentSize({108.f, 10.f});
-
-        m_levelID = level->m_levelID.value();
-        m_aredlLabel = CCLabelBMFont::create("", "chatFont.fnt");
-        m_aredlLabel->setColor({255, 210, 80});
-        m_aredlLabel->setVisible(false);
-        addChild(m_aredlLabel);
-
-        m_globalLabel = CCLabelBMFont::create("", "chatFont.fnt");
-        m_globalLabel->setColor({90, 220, 255});
-        m_globalLabel->setVisible(false);
-        addChild(m_globalLabel);
-
-        if (Loader::get()->isModLoaded("bananchikireal.global-demonlist-rank")) {
-            using namespace bananchikireal::global_demonlist_rank;
-            m_globalListener = PlacementUpdateEvent().listen([this](PlacementResult const& result) {
-                applyGlobalResult(result);
-                return ListenerResult::Propagate;
-            });
-            if (auto cached = getCachedPlacement(m_levelID)) {
-                applyGlobalResult(*cached);
-            }
-        }
-
-        auto integrated = Loader::get()->getLoadedMod("hiimjustin000.integrated_demonlist");
-        if (!integrated || !integrated->getSettingValue<bool>("enable-rank")) return true;
-
-        auto const platformer = level->isPlatformer();
-        auto const demonDifficulty = static_cast<int>(level->m_demonDifficulty);
-        auto const eligible =
-            level->m_levelType != GJLevelType::Editor &&
-            level->m_demon.value() > 0 &&
-            (platformer ? (demonDifficulty == 0 || demonDifficulty >= 5) : demonDifficulty >= 6);
-        if (!eligible) return true;
-
-        auto const levelID = m_levelID;
-        auto const url = platformer
-            ? fmt::format("https://pemonlist.com/api/level/{}?version=2", levelID)
-            : fmt::format("https://api.aredl.net/v2/api/aredl/levels/{}", levelID);
-
-        m_request.spawn(web::WebRequest().get(url), [this, platformer](web::WebResponse response) {
-            if (!response.ok()) return;
-            auto json = response.json();
-            if (!json.isOk()) return;
-            auto position = json.unwrap().get<int>(platformer ? "placement" : "position");
-            if (!position.isOk() || (platformer && position.unwrap() > 150)) return;
-            m_aredlPosition = position.unwrap();
-            if (platformer) {
-                m_aredlSource = "Pemonlist";
-            }
-            refreshLabels();
-        });
-        return true;
-    }
-};
-
-CustomSongWidget* createJukeboxSongBlock(GJGameLevel* level) {
+CustomSongWidget* createSongCard(GJGameLevel* level) {
     if (!level) return nullptr;
 
     auto const isRobTopSong = level->m_songID <= 0;
@@ -1222,7 +697,7 @@ CustomSongWidget* createJukeboxSongBlock(GJGameLevel* level) {
     SongInfoObject* info = nullptr;
     if (hasMultiAssets) {
         auto const creator = level->m_creatorName.empty()
-            ? gd::string("Unknown")
+            ? std::string("Unknown")
             : level->m_creatorName;
         info = SongInfoObject::create(
             level->m_songID,
@@ -1230,9 +705,6 @@ CustomSongWidget* createJukeboxSongBlock(GJGameLevel* level) {
             creator,
             0,
             0.f,
-            "",
-            "",
-            "",
             "",
             0,
             "",
@@ -1250,8 +722,6 @@ CustomSongWidget* createJukeboxSongBlock(GJGameLevel* level) {
     }
     if (!info) return nullptr;
 
-    // This is the real Geometry Dash CustomSongWidget. Jukebox 3.6.2 hooks
-    // this exact class and adds JB_PinDisc.png, NONG metadata, and its popup.
     auto widget = CustomSongWidget::create(
         info,
         nullptr,
@@ -1261,16 +731,15 @@ CustomSongWidget* createJukeboxSongBlock(GJGameLevel* level) {
         isRobTopSong,
         false,
         false,
-        0
+        0,
+        false,
+        false
     );
     if (widget) {
         widget->setID("song-card");
         if (hasMultiAssets) {
-            // This calls Geometry Dash's real multi-asset mode. Jukebox hooks
-            // the same method to calculate the combined song/SFX size.
             widget->updateWithMultiAssets(level->m_songIDs, level->m_sfxIDs, level->m_songSize);
         }
-        fixJukeboxDiscPosition(widget);
     }
     return widget;
 }
@@ -1290,55 +759,29 @@ CCNode* createInfoCards(std::unordered_set<std::string> const& forcedCards = {})
     if (Mod::get()->getSettingValue<bool>("show-level") || forcedCards.contains("level-card")) {
         auto card = panel({145.f, 60.f});
         card->setID("level-card");
-        auto const levelName = stableLevelName(play, level);
-        addLabel(card, levelName.c_str(), {72.5f, 40.f}, .55f);
+        addLabel(card, level->m_levelName, {72.5f, 40.f}, .55f);
         auto creator = level->m_creatorName.empty() ? "Local level" : "by " + std::string(level->m_creatorName.c_str());
         addLabel(card, creator, {72.5f, 18.f}, .32f, {190, 120, 255});
         built.push_back(card);
     }
     if (Mod::get()->getSettingValue<bool>("show-song") || forcedCards.contains("song-card")) {
-        if (auto song = createJukeboxSongBlock(level)) {
+        if (auto song = createSongCard(level)) {
             song->setPosition({0.f, 0.f});
             cards->addChild(song);
-            alignJukeboxSongBlock(song);
-        }
-    }
-    if (Mod::get()->getSettingValue<bool>("show-coins") || forcedCards.contains("coins-card")) {
-        auto coinCount = std::clamp(level->m_coins, 0, 3);
-        if (coinCount > 0) {
-            auto cardWidth = 18.f + coinCount * 24.f;
-            auto card = panel({cardWidth, 42.f});
-            card->setID("coins-card");
-            for (int index = 0; index < coinCount; ++index) {
-                // Gold User Coins swaps this frame with secretCoinUI2_001.png
-                // during MenuLayer setup, so use its supported UI alias.
-                auto coin = CCSprite::createWithSpriteFrameName("secretCoinUI_001.png");
-                coin->setID("coin-" + std::to_string(index + 1));
-                coin->setColor(ccWHITE);
-                coin->setScale(.52f);
-                coin->setPosition({21.f + index * 24.f, 21.f});
-                card->addChild(coin);
-            }
-            built.push_back(card);
+            alignSongCard(song);
         }
     }
     if (Mod::get()->getSettingValue<bool>("show-difficulty") || forcedCards.contains("difficulty-card")) {
         auto card = panel({108.f, 72.f});
         card->setID("difficulty-card");
-        auto icon = createDifficultyVisual(level);
-        icon->setID("difficulty-icon");
-        auto const maxIconHeight = 45.f;
-        if (icon->getScaledContentHeight() > maxIconHeight) {
-            icon->setScale(icon->getScale() * maxIconHeight / icon->getScaledContentHeight());
-        }
-        icon->setPosition({54.f, 45.f});
-        card->addChild(icon);
-
-        if (Mod::get()->getSettingValue<bool>("show-globed-player-count")) {
-            if (auto playerCount = pause_menu_studio::GlobedPlayerCountNode::create()) {
-                playerCount->setPosition({70.f, 51.f});
-                card->addChild(playerCount, 2);
+        if (auto icon = createDifficultyVisual(level)) {
+            icon->setID("difficulty-icon");
+            auto const maxIconHeight = 45.f;
+            if (icon->getScaledContentHeight() > maxIconHeight) {
+                icon->setScale(icon->getScale() * maxIconHeight / icon->getScaledContentHeight());
             }
+            icon->setPosition({54.f, 45.f});
+            card->addChild(icon);
         }
 
         auto const ratedStars = level->m_stars.value();
@@ -1358,12 +801,6 @@ CCNode* createInfoCards(std::unordered_set<std::string> const& forcedCards = {})
             card->addChild(starIcon);
         }
 
-        if (Mod::get()->getSettingValue<bool>("show-demon-rank")) {
-            if (auto rank = DemonRankNode::create(level)) {
-                rank->setPosition({0.f, 0.f});
-                card->addChild(rank);
-            }
-        }
         built.push_back(card);
     }
 
@@ -1459,8 +896,7 @@ public:
         };
         m_deleteKey = bindRemove(KEY_Delete);
         buildControls();
-        schedule(schedule_selector(PauseEditor::pollUpdateBadge), .5f);
-        setEditing(Mod::get()->getSettingValue<bool>("edit-on-open"));
+        setEditing(false);
         return true;
     }
 
@@ -1475,15 +911,6 @@ public:
                 ? m_previewReturnMenu->getChildByID("preview-return-button")
                 : nullptr;
             return returnButton && pointInside(returnButton, world) ? false : true;
-        }
-        // In Edit mode the DONE button itself is selectable. A click still
-        // exits Edit mode, while a real drag moves the button.
-        if (m_toggle && pointInside(m_toggle, world)) {
-            if (!m_moveEnabled) return false;
-            m_hasLastSelectionPoint = false;
-            selectOnly({m_toggle});
-            beginPendingDrag(world, true);
-            return true;
         }
         for (auto control : m_controlItems) {
             if (pointInside(control, world)) return false;
@@ -1527,7 +954,7 @@ public:
             m_lastSelectionPoint = world;
             m_hasLastSelectionPoint = true;
         }
-        if (m_moveEnabled) beginPendingDrag(world, false);
+        if (m_moveEnabled) beginPendingDrag(world);
         updateSelectionLabel();
         updateSelectionOutline();
         return true;
@@ -1558,10 +985,6 @@ public:
     void finishDrag() {
         if (m_pendingDrag) {
             m_pendingDrag = false;
-            if (m_editControlPressed) {
-                m_editControlPressed = false;
-                setEditing(false);
-            }
             return;
         }
         if (m_selectedNodes.empty() || !m_dragging) return;
@@ -1588,7 +1011,6 @@ public:
             for (auto node : m_selectedNodes) markTransformDirty(node);
         }
         m_dragging = false;
-        m_editControlPressed = false;
         updateHistoryButtons();
         updateSelectionLabel();
         updateSelectionOutline();
@@ -1620,7 +1042,6 @@ private:
     bool m_preview = false;
     bool m_dragging = false;
     bool m_pendingDrag = false;
-    bool m_editControlPressed = false;
     bool m_moveEnabled = false;
     bool m_animatingExit = false;
     bool m_updatingScaleControls = false;
@@ -1632,13 +1053,9 @@ private:
     Label* m_selectionLabel = nullptr;
     Label* m_selectionMetaLabel = nullptr;
     CCMenuItemSpriteExtra* m_toggle = nullptr;
-    CCMenu* m_toggleMenu = nullptr;
     CCMenu* m_historyMenu = nullptr;
     CCMenuItemSpriteExtra* m_undoButton = nullptr;
     CCMenuItemSpriteExtra* m_redoButton = nullptr;
-    CCMenuItemSpriteExtra* m_updateButton = nullptr;
-    CCNode* m_updateBadge = nullptr;
-    CCNode* m_toggleUpdateBadge = nullptr;
     CCMenuItemSpriteExtra* m_resetButton = nullptr;
     CCMenuItemSpriteExtra* m_hideButton = nullptr;
     CCMenuItemSpriteExtra* m_trashButton = nullptr;
@@ -1648,7 +1065,6 @@ private:
     Label* m_moveLabel = nullptr;
     CCSprite* m_toggleEditIcon = nullptr;
     CCSprite* m_toggleDoneIcon = nullptr;
-    CCScale9Sprite* m_toggleBackground = nullptr;
     CCScale9Sprite* m_modeBadge = nullptr;
     CCMenu* m_profileMenu = nullptr;
     CCMenu* m_scaleMenu = nullptr;
@@ -1675,11 +1091,6 @@ private:
     std::unordered_map<std::string, bool> m_moveModeByNode;
     std::unordered_map<CCMenuItemSpriteExtra*, CCScale9Sprite*> m_controlTiles;
     std::unordered_map<CCMenuItemSpriteExtra*, ccColor3B> m_controlColors;
-    TaskHolder<web::WebResponse> m_updateCheckRequest;
-    TaskHolder<web::WebResponse> m_updateDownloadRequest;
-    Ref<Notification> m_updateNotice;
-    bool m_updateBusy = false;
-    std::string m_pendingUpdateVersion;
     ListenerHandle m_undoKey;
     ListenerHandle m_redoKey;
     ListenerHandle m_leftKey;
@@ -1752,9 +1163,7 @@ private:
         auto prefix = std::string(type);
         return
             hasLogicalID(node, prefix + "-slider") ||
-            hasLogicalID(node, prefix + "-label") ||
-            hasLogicalID(node, prefix + "-label-menu") ||
-            hasLogicalID(node, prefix + "-mute-menu");
+            hasLogicalID(node, prefix + "-label");
     }
 
     std::vector<CCNode*> selectedVolumeGroup(std::string_view type) const {
@@ -1796,7 +1205,6 @@ private:
         auto node = group.front();
         if (hasLogicalID(node, "level-card")) return "Level info";
         if (hasLogicalID(node, "song-card")) return "Music info";
-        if (hasLogicalID(node, "coins-card")) return "Coins";
         if (hasLogicalID(node, "difficulty-card")) return "Difficulty";
         if (hasLogicalID(node, "play-time")) return "Platformer time";
         if (hasLogicalID(node, "full-restart-button")) return "Full restart";
@@ -1853,7 +1261,7 @@ private:
             entry.id = id;
             if (entry.label.empty()) entry.label = transform.hiddenLabel.value_or(path);
             if (entry.iconFrame.empty()) {
-                entry.iconFrame = transform.hiddenIcon.value_or("GJ_infoBtn_001.png");
+                entry.iconFrame = transform.hiddenIcon.value_or("");
             }
             auto node = findNodeByStoredPath(m_owner, path);
             pause_menu_studio::hidden_blocks::Member member {
@@ -1922,7 +1330,6 @@ private:
                         if (entry.label.empty()) entry.label = groupLabel(group);
                         if (entry.iconFrame.empty()) {
                             entry.iconFrame = pause_menu_studio::block_icons::frameForNodes(missing);
-                            if (entry.iconFrame.empty()) entry.iconFrame = "GJ_infoBtn_001.png";
                         }
                         for (size_t index = 0; index < missing.size(); ++index) {
                             auto member = missing[index];
@@ -2074,13 +1481,12 @@ private:
         trimHistory(m_redo);
     }
 
-    void beginPendingDrag(CCPoint world, bool editControl) {
+    void beginPendingDrag(CCPoint world) {
         if (m_selectedNodes.empty()) return;
         m_pressWorld = world;
         m_dragStart = captureStates(m_selectedNodes);
         m_pendingDrag = true;
         m_dragging = false;
-        m_editControlPressed = editControl;
     }
 
     static CCPoint localDelta(CCNode* node, CCPoint fromWorld, CCPoint toWorld) {
@@ -2181,20 +1587,6 @@ private:
             if (largest > .001f) icon->setScale(maxSize / largest);
             return icon;
         };
-        auto makeUpdateBadge = [](char const* id, CCPoint position) {
-            // A texture-backed plate can become a large black square under
-            // texture packs. The GD font already supplies a readable outline,
-            // so the notification is only a bright red exclamation mark.
-            auto mark = Label::create("!", "bigFont.fnt");
-            mark->setID(id);
-            mark->setPosition(position);
-            mark->setScale(.44f);
-            mark->setColor({255, 45, 55});
-            mark->setOpacity(255);
-            mark->setVisible(false);
-            return static_cast<CCNode*>(mark);
-        };
-
         auto addPanelDepth = [](CCScale9Sprite* panel, CCSize panelSize) {
             auto shadow = CCScale9Sprite::create("square02_001.png");
             shadow->setAnchorPoint({0.f, 0.f});
@@ -2205,48 +1597,42 @@ private:
             panel->addChild(shadow, -3);
         };
 
-        m_toggleMenu = CCMenu::create();
-        m_toggleMenu->setID("editor-controls");
-        auto const editOffsetX = static_cast<float>(
-            Mod::get()->getSettingValue<int64_t>("edit-button-offset-x")
-        );
-        auto const editOffsetY = static_cast<float>(
-            Mod::get()->getSettingValue<int64_t>("edit-button-offset-y")
-        );
         auto const editButtonScale = static_cast<float>(
             Mod::get()->getSettingValue<double>("edit-button-scale")
         );
-        m_toggleMenu->setPosition({
-            size.width - 35.f + editOffsetX,
-            size.height - 25.f + editOffsetY,
-        });
-        // Apply the settings to the stable parent. The editor may still save a
-        // local transform on the child button without multiplying the setting
-        // again every time the pause menu is reopened.
-        m_toggleMenu->setScale(editButtonScale);
         auto toggleVisual = CCNode::create();
         toggleVisual->setContentSize({42.f, 42.f});
-        // Keep the pause-menu EDIT button as the original GD icon. A stretched
-        // panel texture behind it clashes with texture packs and looks like a
-        // broken square around the button.
-        m_toggleBackground = nullptr;
-        m_toggleEditIcon = pause_menu_studio::mod_icons::create("edit-icon.png", 32.f);
+        // GD already supplies a circular green editor button with the tools.
+        m_toggleEditIcon = CCSprite::createWithSpriteFrameName("GJ_editBtn_001.png");
+        if (m_toggleEditIcon) {
+            auto size = m_toggleEditIcon->getContentSize();
+            if (auto largest = std::max(size.width, size.height); largest > 0.f) {
+                m_toggleEditIcon->setScale(38.f / largest);
+            }
+            m_toggleEditIcon->setID("editor-toggle-stock-icon"_spr);
+        }
         m_toggleDoneIcon = pause_menu_studio::mod_icons::create("done-icon.png", 29.f);
         for (auto icon : {m_toggleEditIcon, m_toggleDoneIcon}) {
+            if (!icon) continue;
             icon->setPosition({21.f, 21.f});
             toggleVisual->addChild(icon);
         }
-        m_toggleUpdateBadge = makeUpdateBadge("edit-updates-available-badge", {35.f, 35.f});
-        toggleVisual->addChild(m_toggleUpdateBadge, 8);
         m_toggle = CCMenuItemSpriteExtra::create(toggleVisual, this, menu_selector(PauseEditor::onToggle));
-        m_toggle->setID("editor-toggle-button");
-        m_toggleMenu->addChild(m_toggle);
+        m_toggle->setID("editor-toggle-button"_spr);
         m_controlItems.push_back(m_toggle);
-        addChild(m_toggleMenu, 20);
-        m_initialPositions.push_back({
-            WeakRef<CCNode>(m_toggle), m_toggle->getPosition(), m_toggle->getScaleX(), m_toggle->getScaleY()
-        });
-        restorePositions(m_toggleMenu);
+        if (auto menu = typeinfo_cast<CCMenu*>(findByLogicalID(m_owner, "right-button-menu"))) {
+            setEditableNodeScale(m_toggle, editButtonScale, editButtonScale);
+            menu->addChild(m_toggle);
+            menu->updateLayout();
+        } else {
+            // Keep the editor reachable if another mod removes the stock menu.
+            auto fallbackMenu = CCMenu::create();
+            fallbackMenu->setID("editor-controls"_spr);
+            fallbackMenu->setPosition({size.width - 35.f, size.height - 25.f});
+            fallbackMenu->setScale(editButtonScale);
+            fallbackMenu->addChild(m_toggle);
+            addChild(fallbackMenu, 20);
+        }
 
         auto toolbarWidth = std::min(520.f, size.width - 8.f);
         m_bottomPanel = CCScale9Sprite::create("square02_001.png");
@@ -2287,7 +1673,6 @@ private:
         m_historyMenu->setID("editor-history-controls");
         m_historyMenu->setPosition({toolbarWidth / 2.f, 29.f});
         m_bottomPanel->addChild(m_historyMenu);
-        auto downloadIconFrame = Mod::get()->expandSpriteName("download-icon.png");
         auto layoutsIconFrame = Mod::get()->expandSpriteName("layouts-icon.png");
         auto moveIconFrame = Mod::get()->expandSpriteName("move-icon.png");
         auto redoIconFrame = Mod::get()->expandSpriteName("redo-icon.png");
@@ -2325,7 +1710,6 @@ private:
             else if (controlID == "redo-button") caption = "REDO";
             else if (controlID == "save-layout-button") caption = "SAVE";
             else if (controlID == "saved-layouts-button") caption = "LAYOUTS";
-            else if (controlID == "updates-button") caption = "UPDATES";
             else if (controlID == "hidden-blocks-button") caption = "TRASH";
             else if (controlID == "reset-button") caption = "RESET";
             else if (controlID == "hide-toolbar-button") caption = "HIDE";
@@ -2351,25 +1735,19 @@ private:
             m_controlColors[button] = tileColor;
             return button;
         };
-        std::array<float, 8> controlPositions {};
-        auto const controlStep = (toolbarWidth - 72.f) / 7.f;
+        std::array<float, 7> controlPositions {};
+        auto const controlStep = (toolbarWidth - 72.f) / 6.f;
         for (size_t index = 0; index < controlPositions.size(); ++index) {
-            controlPositions[index] = (static_cast<float>(index) - 3.5f) * controlStep;
+            controlPositions[index] = (static_cast<float>(index) - 3.f) * controlStep;
         }
         m_undoButton = makeControl(m_historyMenu, undoIconFrame.c_str(), controlPositions[0], menu_selector(PauseEditor::onUndo), "undo-button", 25.f, {48, 62, 112});
         m_redoButton = makeControl(m_historyMenu, redoIconFrame.c_str(), controlPositions[1], menu_selector(PauseEditor::onRedo), "redo-button", 25.f, {48, 62, 112});
         makeControl(m_historyMenu, saveIconFrame.c_str(), controlPositions[2], menu_selector(PauseEditor::onSaveProfile), "save-layout-button", 25.f, {45, 105, 88});
         makeControl(m_historyMenu, layoutsIconFrame.c_str(), controlPositions[3], menu_selector(PauseEditor::onLayouts), "saved-layouts-button", 26.f, {76, 52, 128});
-        m_updateButton = makeControl(m_historyMenu, downloadIconFrame.c_str(), controlPositions[4], menu_selector(PauseEditor::onUpdates), "updates-button", 26.f, {38, 118, 105});
-        if (auto visual = m_updateButton ? m_updateButton->getNormalImage() : nullptr) {
-            m_updateBadge = makeUpdateBadge("updates-available-badge", {39.f, 40.f});
-            visual->addChild(m_updateBadge, 8);
-        }
-        refreshUpdateBadge();
-        m_trashButton = makeControl(m_historyMenu, trashIconFrame.c_str(), controlPositions[5], menu_selector(PauseEditor::onTrash), "hidden-blocks-button", 25.f, {116, 52, 86});
-        m_resetButton = makeControl(m_historyMenu, resetIconFrame.c_str(), controlPositions[6], menu_selector(PauseEditor::onReset), "reset-button", 24.f, {132, 76, 38});
+        m_trashButton = makeControl(m_historyMenu, trashIconFrame.c_str(), controlPositions[4], menu_selector(PauseEditor::onTrash), "hidden-blocks-button", 25.f, {116, 52, 86});
+        m_resetButton = makeControl(m_historyMenu, resetIconFrame.c_str(), controlPositions[5], menu_selector(PauseEditor::onReset), "reset-button", 24.f, {132, 76, 38});
         makeControl(
-            m_historyMenu, viewIconFrame.c_str(), controlPositions[7],
+            m_historyMenu, viewIconFrame.c_str(), controlPositions[6],
             menu_selector(PauseEditor::onHideEditorToolbar), "hide-toolbar-button", 24.f, {38, 96, 132}
         );
 
@@ -2523,9 +1901,6 @@ private:
             transformIcon, this, menu_selector(PauseEditor::onAdvancedTransform)
         );
         m_transformButton->setID("advanced-transform-button");
-        m_transformButton->setVisible(
-            Mod::get()->getSettingValue<bool>("advanced-transform")
-        );
         auto transformMenu = CCMenu::create();
         transformMenu->setID("advanced-transform-menu");
         transformMenu->setPosition({contextWidth - 17.f, 68.f});
@@ -2675,12 +2050,6 @@ private:
         if (m_modeBadge) {
             m_modeBadge->setColor(m_hasEdits ? ccColor3B {78, 40, 58} : ccColor3B {43, 31, 88});
         }
-        if (m_toggleBackground) {
-            m_toggleBackground->setColor(
-                m_editing ? (m_hasEdits ? ccColor3B {112, 54, 76} : ccColor3B {36, 105, 92})
-                          : ccColor3B {45, 32, 92}
-            );
-        }
     }
     void onMoveToggle(CCObject*) {
         if (!m_editing || m_preview || m_selectedNodes.empty()) return;
@@ -2706,211 +2075,6 @@ private:
         updateSelectionOutline();
     }
     void onPreview(CCObject*) { setPreview(!m_preview); }
-    void pollUpdateBadge(float) { refreshUpdateBadge(); }
-    void refreshUpdateBadge() {
-        auto const visible =
-            Mod::get()->getSettingValue<bool>("show-update-badges") &&
-            m_pendingUpdateVersion.empty() && !cachedAvailableUpdateVersion().empty();
-        for (auto badge : {m_updateBadge, m_toggleUpdateBadge}) {
-            if (badge) badge->setVisible(visible);
-        }
-    }
-    void showUpdateNotice(std::string const& text, NotificationIcon icon, float time = 0.f) {
-        if (m_updateNotice) m_updateNotice->cancel();
-        m_updateNotice = Notification::create(text, icon, time);
-        m_updateNotice->show();
-    }
-
-    void showRestartForUpdate(std::string const& version) {
-        createQuickPopup(
-            "Update installed",
-            "Pause Menu Studio <cg>" + version + "</c> is ready. Restart Geometry Dash to load it.",
-            "Later", "Restart",
-            [](FLAlertLayer*, bool restart) {
-                if (restart) utils::game::restart(true);
-            }
-        );
-    }
-
-    void failUpdate(std::string const& message) {
-        m_updateBusy = false;
-        showUpdateNotice(message, NotificationIcon::Error, NOTIFICATION_LONG_TIME);
-    }
-
-    void installDownloadedUpdate(
-        web::WebResponse response,
-        VersionInfo expectedVersion,
-        std::string const& expectedDigest
-    ) {
-        if (!response.ok()) {
-            failUpdate(fmt::format("Update download failed (HTTP {})", response.code()));
-            return;
-        }
-        auto const& data = response.data();
-        if (data.empty() || data.size() > 100u * 1024u * 1024u) {
-            failUpdate("Downloaded update has an invalid size");
-            return;
-        }
-        if (expectedDigest.starts_with("sha256:")) {
-            auto actual = pause_menu_studio::crypto::sha256Hex(
-                std::span<std::uint8_t const>(data.data(), data.size())
-            );
-            if (actual != expectedDigest.substr(7)) {
-                failUpdate("Update checksum verification failed");
-                return;
-            }
-        }
-
-        auto target = Mod::get()->getPackagePath();
-        auto temporary = target;
-        temporary += ".download";
-        auto backup = target;
-        backup += ".pre-update";
-        std::error_code error;
-        std::filesystem::remove(temporary, error);
-        error.clear();
-        auto write = response.into(temporary);
-        if (write.isErr()) {
-            failUpdate("Could not write the downloaded update");
-            return;
-        }
-
-        auto metadata = ModMetadata::createFromGeodeFile(temporary);
-        auto const correctID = std::string(metadata.getID()) == std::string(Mod::get()->getID());
-        auto const correctVersion = metadata.getVersion() == expectedVersion;
-        auto targetCheck = metadata.checkTargetVersions();
-        if (metadata.hasErrors() || !correctID || !correctVersion || targetCheck.isErr()) {
-            std::filesystem::remove(temporary, error);
-            failUpdate("Downloaded package is not a valid compatible update");
-            return;
-        }
-
-        std::filesystem::remove(backup, error);
-        error.clear();
-        std::filesystem::rename(target, backup, error);
-        if (error) {
-            std::filesystem::remove(temporary, error);
-            failUpdate("Could not prepare the installed mod for replacement");
-            return;
-        }
-        std::filesystem::rename(temporary, target, error);
-        if (error) {
-            std::error_code restoreError;
-            std::filesystem::rename(backup, target, restoreError);
-            std::filesystem::remove(temporary, restoreError);
-            failUpdate("Could not install the downloaded package");
-            return;
-        }
-        std::filesystem::remove(backup, error);
-
-        m_updateBusy = false;
-        m_pendingUpdateVersion = expectedVersion.toVString();
-        rememberAvailableUpdate(std::nullopt);
-        refreshUpdateBadge();
-        showUpdateNotice("Update installed - restart required", NotificationIcon::Success, 3.f);
-        showRestartForUpdate(m_pendingUpdateVersion);
-    }
-
-    void startUpdateDownload(
-        std::string const& url,
-        VersionInfo version,
-        std::string const& digest
-    ) {
-        m_updateBusy = true;
-        showUpdateNotice("Downloading update: 0%", NotificationIcon::Loading);
-        auto self = WeakRef<PauseEditor>(this);
-        auto request = web::WebRequest();
-        request.userAgent(UPDATE_USER_AGENT);
-        request.header("Accept", "application/octet-stream");
-        request.timeout(std::chrono::seconds(120));
-        request.onProgress([self](web::WebProgress const& progress) {
-            auto editor = self.lock();
-            if (!editor || !editor->m_updateNotice) return;
-            auto percent = progress.downloadProgress();
-            if (percent) editor->m_updateNotice->setString(fmt::format("Downloading update: {:.0f}%", *percent));
-        });
-        m_updateDownloadRequest.spawn(
-            request.get(url),
-            [self, version, digest](web::WebResponse response) {
-                if (auto editor = self.lock()) {
-                    editor->installDownloadedUpdate(std::move(response), version, digest);
-                }
-            }
-        );
-    }
-
-    void handleUpdateCheck(web::WebResponse response) {
-        m_updateBusy = false;
-        if (!response.ok()) {
-            failUpdate(fmt::format("Update check failed (HTTP {})", response.code()));
-            return;
-        }
-        auto parsed = response.json();
-        if (parsed.isErr()) {
-            failUpdate("Update server returned invalid data");
-            return;
-        }
-        auto manifest = updateCandidateFromManifest(parsed.unwrap());
-        if (!manifest.valid) {
-            failUpdate("Update server returned an invalid manifest");
-            return;
-        }
-
-        auto best = std::move(manifest.candidate);
-
-        if (!best) {
-            rememberAvailableUpdate(std::nullopt);
-            refreshUpdateBadge();
-            showUpdateNotice("Pause Menu Studio is up to date", NotificationIcon::Success, 2.5f);
-            return;
-        }
-        rememberAvailableUpdate(best);
-        refreshUpdateBadge();
-        if (m_updateNotice) m_updateNotice->cancel();
-        auto self = WeakRef<PauseEditor>(this);
-        auto versionText = best->version.toVString();
-        auto candidate = *best;
-        auto releaseNotes = candidate.releaseNotes;
-        auto downloadCallback = [self, candidate = std::move(candidate)] {
-            if (auto editor = self.lock()) {
-                editor->startUpdateDownload(candidate.url, candidate.version, candidate.digest);
-            }
-        };
-        if (auto popup = pause_menu_studio::UpdatePopup::create(
-            versionText,
-            std::move(releaseNotes),
-            std::move(downloadCallback)
-        )) {
-            popup->show();
-        } else {
-            failUpdate("Could not open the update details");
-        }
-    }
-
-    void onUpdates(CCObject*) {
-        if (!m_pendingUpdateVersion.empty()) {
-            showRestartForUpdate(m_pendingUpdateVersion);
-            return;
-        }
-        if (m_updateBusy) {
-            showUpdateNotice("Update request is already running", NotificationIcon::Info, 2.f);
-            return;
-        }
-        m_updateBusy = true;
-        showUpdateNotice("Checking for updates...", NotificationIcon::Loading);
-        auto self = WeakRef<PauseEditor>(this);
-        auto request = web::WebRequest();
-        request.userAgent(UPDATE_USER_AGENT);
-        request.header("Accept", "application/json");
-        request.timeout(std::chrono::seconds(20));
-        m_updateCheckRequest.spawn(
-            request.get(UPDATE_MANIFEST_URL),
-            [self](web::WebResponse response) {
-                if (auto editor = self.lock()) editor->handleUpdateCheck(std::move(response));
-            }
-        );
-    }
-
     void onTrash(CCObject*) {
         auto recovered = reconcileHiddenBlocks();
         refreshHiddenBlockIcons();
@@ -2928,6 +2092,17 @@ private:
             [self](std::string id) -> bool {
                 if (auto editor = self.lock()) return editor->restoreHiddenBlock(id);
                 return false;
+            },
+            [self](pause_menu_studio::hidden_blocks::Entry const& entry) -> CCSprite* {
+                auto editor = self.lock();
+                if (!editor) return nullptr;
+                std::vector<CCNode*> nodes;
+                for (auto const& member : entry.members) {
+                    if (auto node = editor->findNodeByStoredPath(editor->m_owner, member.path)) {
+                        nodes.push_back(node);
+                    }
+                }
+                return pause_menu_studio::block_icons::previewForNodes(nodes);
             }
         )) popup->show();
     }
@@ -3024,7 +2199,7 @@ private:
         if (preview && !m_editing) return;
         m_preview = preview;
         if (m_previewReturnMenu) m_previewReturnMenu->setVisible(preview);
-        if (m_toggleMenu) m_toggleMenu->setVisible(!preview);
+        if (m_toggle) m_toggle->setVisible(!preview);
         refreshEditorToolbarVisibility();
         if (m_modeBadge) m_modeBadge->setVisible(m_editing && !preview);
         if (preview) {
@@ -3237,7 +2412,6 @@ private:
                 node->setRotation(initial.rotation);
                 if (initial.opacity) setNodeOpacity(node.data(), *initial.opacity);
                 node->setZOrder(initial.zOrder);
-                if (node->getID() == "editor-toggle-button") savePosition(node);
             }
         }
         m_dragging = false;
@@ -3312,7 +2486,6 @@ private:
             )->path;
             entry.id = pause_menu_studio::hidden_blocks::uniqueID(preferredID, layoutModeKey());
             entry.iconFrame = pause_menu_studio::block_icons::frameForNodes(group);
-            if (entry.iconFrame.empty()) entry.iconFrame = "GJ_infoBtn_001.png";
             // Never make a node disappear unless its complete restore record
             // can immediately be read back from the mod's saved storage.
             if (!pause_menu_studio::hidden_blocks::upsert(entry, layoutModeKey())) {
@@ -3351,7 +2524,7 @@ private:
     }
 
     CCNode* findNodeByStoredPath(CCNode* node, std::string const& path) const {
-        if (!node || node->getID() == EDITOR_ID) return nullptr;
+        if (!node || isEditorUI(node)) return nullptr;
         if (node != m_owner && nodePath(node) == path) return node;
         for (auto child : CCArrayExt<CCNode*>(node->getChildren())) {
             if (auto found = findNodeByStoredPath(child, path)) return found;
@@ -3367,8 +2540,7 @@ private:
                 if (auto node = findNodeByStoredPath(m_owner, member.path)) nodes.push_back(node);
             }
             auto captured = pause_menu_studio::block_icons::frameForNodes(nodes);
-            if (captured.empty()) captured = "GJ_infoBtn_001.png";
-            if (entry.iconFrame == captured) continue;
+            if (captured.empty() || entry.iconFrame == captured) continue;
             entry.iconFrame = std::move(captured);
             pause_menu_studio::hidden_blocks::upsert(entry, layoutModeKey());
         }
@@ -3586,13 +2758,12 @@ private:
             auto size = CCDirector::sharedDirector()->getWinSize();
             cards->setPosition({size.width / 2.f, 72.f});
             m_owner->addChild(cards, 10);
-            alignJukeboxSongBlock(cards);
-            fixJukeboxDiscPosition(cards);
+            alignSongCard(cards);
         }
     }
 
     void applySnapshot(CCNode* node, pause_menu_studio::profiles::Snapshot const& snapshot) {
-        if (!node || node->getID() == EDITOR_ID) return;
+        if (!node || isEditorUI(node)) return;
         if (node != m_owner) {
             if (auto found = snapshot.find(nodePath(node)); found != snapshot.end()) {
                 rememberInitialPosition(node);
@@ -3642,10 +2813,7 @@ private:
             auto scale = std::max(std::abs(m_selected->getScaleX()), std::abs(m_selected->getScaleY()));
             m_updatingScaleControls = true;
             m_scaleSlider->setValue(std::clamp((scale - .15f) / 3.35f, 0.f, 1.f));
-            if (
-                m_scaleInput &&
-                (!m_scaleInput->getInputNode() || !m_scaleInput->getInputNode()->m_selected)
-            ) {
+            if (m_scaleInput && !m_scaleInput->isFocused()) {
                 m_scaleInput->setString(fmt::format("{:.2f}", scale), false);
             }
             m_updatingScaleControls = false;
@@ -3892,224 +3060,6 @@ void applyPreset(PauseLayer* layer) {
 }
 }
 
-class $modify(PauseMenuStudioLoadingLayer, LoadingLayer) {
-    struct Fields {
-        CCNode* updateBanner = nullptr;
-        CCLabelBMFont* updateLabel = nullptr;
-    };
-
-public:
-    void buildUpdateBanner() {
-        if (m_fields->updateBanner && m_fields->updateBanner->getParent()) return;
-        auto const screen = CCDirector::sharedDirector()->getWinSize();
-        auto const width = std::min(244.f, screen.width - 24.f);
-        constexpr float height = 24.f;
-        auto banner = CCNode::create();
-        banner->setID("pause-menu-studio-update-banner");
-        banner->setContentSize({width, height});
-        banner->setAnchorPoint({.5f, .5f});
-        banner->setPosition({screen.width / 2.f, screen.height + height});
-        banner->setVisible(false);
-
-        auto shadow = CCScale9Sprite::create("square02_001.png");
-        shadow->setContentSize({width, height});
-        shadow->setPosition({width / 2.f + 1.5f, height / 2.f - 1.5f});
-        shadow->setColor({0, 0, 0});
-        shadow->setOpacity(125);
-        banner->addChild(shadow);
-
-        auto background = CCScale9Sprite::create("square02_001.png");
-        background->setContentSize({width, height});
-        background->setPosition({width / 2.f, height / 2.f});
-        background->setColor({18, 12, 37});
-        background->setOpacity(238);
-        banner->addChild(background, 1);
-
-        auto accent = CCLayerColor::create({65, 230, 255, 255}, 3.f, height - 7.f);
-        accent->setPosition({5.f, 3.5f});
-        banner->addChild(accent, 2);
-
-        auto iconPath = Mod::get()->expandSpriteName("download-icon.png");
-        auto icon = CCSprite::create(iconPath.c_str());
-        if (icon) {
-            auto largest = std::max(icon->getContentWidth(), icon->getContentHeight());
-            if (largest > .001f) icon->setScale(13.f / largest);
-            icon->setPosition({21.f, height / 2.f});
-            icon->setColor(ccWHITE);
-            icon->setOpacity(245);
-            banner->addChild(icon, 3);
-        }
-
-        auto label = CCLabelBMFont::create("", "bigFont.fnt");
-        label->setID("pause-menu-studio-update-label");
-        label->setAnchorPoint({0.f, .5f});
-        label->setPosition({34.f, height / 2.f});
-        label->setColor({245, 245, 255});
-        label->setOpacity(255);
-        banner->addChild(label, 3);
-
-        m_fields->updateBanner = banner;
-        m_fields->updateLabel = label;
-        addChild(banner, 1000);
-    }
-
-    void showAvailableUpdate(std::string const& version) {
-        showLoadingUpdateBanner(m_fields->updateBanner, m_fields->updateLabel, version);
-    }
-
-    void ensureStartupUpdateUI() {
-        buildUpdateBanner();
-        showAvailableUpdate(cachedAvailableUpdateVersion());
-
-        if (
-            Mod::get()->getSettingValue<bool>("check-updates-on-startup") &&
-            !g_startupUpdateCheckStarted
-        ) {
-            g_startupUpdateCheckStarted = true;
-            auto request = web::WebRequest();
-            request.userAgent(UPDATE_USER_AGENT);
-            request.header("Accept", "application/json");
-            request.timeout(std::chrono::seconds(20));
-            // Keep the request alive after the loading scene closes so the
-            // Pause Edit Mode badge is still updated during this launch. The
-            // WeakRefs retain only the child banner and label, never their
-            // LoadingLayer parent, so they cannot keep the loading scene open.
-            auto banner = WeakRef<CCNode>(m_fields->updateBanner);
-            auto label = WeakRef<CCLabelBMFont>(m_fields->updateLabel);
-            startupUpdateRequest().spawn(
-                request.get(UPDATE_MANIFEST_URL),
-                [banner, label](web::WebResponse response) {
-                    if (!response.ok()) return;
-                    auto parsed = response.json();
-                    if (parsed.isErr()) return;
-                    auto manifest = updateCandidateFromManifest(parsed.unwrap());
-                    if (!manifest.valid) return;
-                    auto candidate = std::move(manifest.candidate);
-                    rememberAvailableUpdate(candidate);
-                    auto bannerNode = banner.lock();
-                    auto labelNode = label.lock();
-                    if (candidate && bannerNode && labelNode && bannerNode->getParent()) {
-                        showLoadingUpdateBanner(
-                            bannerNode.data(), labelNode.data(), candidate->version.toVString()
-                        );
-                    } else if (!candidate && bannerNode) {
-                        bannerNode->setVisible(false);
-                    }
-                }
-            );
-        }
-    }
-
-    bool init(bool refresh) {
-        if (!LoadingLayer::init(refresh)) return false;
-        ensureStartupUpdateUI();
-        return true;
-    }
-};
-
-LoadingLayer* findActiveLoadingLayer(CCNode* root) {
-    if (!root) return nullptr;
-    if (auto loading = typeinfo_cast<LoadingLayer*>(root)) return loading;
-    for (auto child : CCArrayExt<CCNode*>(root->getChildren())) {
-        if (auto loading = findActiveLoadingLayer(child)) return loading;
-    }
-    return nullptr;
-}
-
-void attachStartupUpdateUIToActiveLoadingLayer() {
-    auto scene = CCDirector::sharedDirector()->getRunningScene();
-    if (auto loading = findActiveLoadingLayer(scene)) {
-        static_cast<PauseMenuStudioLoadingLayer*>(loading)->ensureStartupUpdateUI();
-    }
-}
-
-class $modify(PauseMenuStudioPlayLayer, PlayLayer) {
-    struct Fields {
-        GJGameLevel* level = nullptr;
-        gd::string originalLevelName;
-    };
-
-public:
-    bool init(GJGameLevel* level, bool useReplay, bool dontCreateObjects) {
-        auto originalLevelName = level ? level->m_levelName : gd::string();
-        if (!PlayLayer::init(level, useReplay, dontCreateObjects)) return false;
-        m_fields->level = level;
-        m_fields->originalLevelName = std::move(originalLevelName);
-        return true;
-    }
-
-    std::string originalLevelName(GJGameLevel* level) {
-        if (m_fields->level == level && !m_fields->originalLevelName.empty()) {
-            return std::string(m_fields->originalLevelName);
-        }
-        return level ? std::string(level->m_levelName) : std::string();
-    }
-};
-
-namespace {
-std::string stableLevelName(PlayLayer* play, GJGameLevel* level) {
-    if (!play || !level) return {};
-    return static_cast<PauseMenuStudioPlayLayer*>(play)->originalLevelName(level);
-}
-}
-
-$on_mod(Loaded) {
-    // Geode loads normal mods from inside an already initialized LoadingLayer,
-    // so an init hook alone is too late on the first launch. Attach immediately
-    // to the active layer and retry on the next main-thread turn. Future/reload
-    // LoadingLayers are still covered by the init hook above.
-    attachStartupUpdateUIToActiveLoadingLayer();
-    Loader::get()->queueInMainThread([] {
-        attachStartupUpdateUIToActiveLoadingLayer();
-    });
-    if (!Mod::get()->getSavedValue<bool>("v1.4-card-defaults-applied", false)) {
-        Mod::get()->setSettingValue<bool>("show-level", false);
-        Mod::get()->setSettingValue<bool>("show-song", false);
-        Mod::get()->setSavedValue<bool>("v1.4-card-defaults-applied", true);
-    }
-    // Demons In Between publishes its loaded GDDL table through this API event.
-    // Keeping a copy lets the pause card use the mod's exact difficulty index.
-    DemonsInBetweenLoadedEvent().listen([](std::map<int, LadderDemon> const& demons) {
-        g_dibDemons = demons;
-        return false;
-    }).leak();
-}
-
-class $modify(PauseMenuStudioSongWidget, CustomSongWidget) {
-    void refreshJukeboxPlacement() {
-        alignJukeboxSongBlock(this);
-        fixJukeboxDiscPosition(this);
-    }
-
-    void scheduleJukeboxPlacementRefresh() {
-        constexpr int actionTag = 0x504D53;
-        stopActionByTag(actionTag);
-        auto action = CCSequence::create(
-            CCCallFunc::create(this, callfunc_selector(PauseMenuStudioSongWidget::refreshJukeboxPlacement)),
-            CCDelayTime::create(.05f),
-            CCCallFunc::create(this, callfunc_selector(PauseMenuStudioSongWidget::refreshJukeboxPlacement)),
-            CCDelayTime::create(.25f),
-            CCCallFunc::create(this, callfunc_selector(PauseMenuStudioSongWidget::refreshJukeboxPlacement)),
-            nullptr
-        );
-        action->setTag(actionTag);
-        runAction(action);
-    }
-
-    void updateSongInfo() {
-        CustomSongWidget::updateSongInfo();
-        // Jukebox removes and recreates its pin menu when the active NONG or
-        // title changes. Repair it over the next few frames so later popup and
-        // layout callbacks cannot leave the new disc attached to the label.
-        scheduleJukeboxPlacementRefresh();
-    }
-
-    void updateWithMultiAssets(gd::string songs, gd::string sfx, int size) {
-        CustomSongWidget::updateWithMultiAssets(songs, sfx, size);
-        scheduleJukeboxPlacementRefresh();
-    }
-};
-
 class EntranceLayoutGuard final : public CCNode {
 public:
     static EntranceLayoutGuard* create(PauseLayer* owner) {
@@ -4147,8 +3097,7 @@ public:
         if (!hasTemporaryEdit) {
             restorePositions(owner);
             applyHiddenVisibility(owner);
-            alignJukeboxSongBlock(owner);
-            fixJukeboxDiscPosition(owner);
+            alignSongCard(owner);
         }
 
         m_elapsed += std::max(0.f, dt);
@@ -4178,14 +3127,6 @@ class $modify(PauseMenuStudioLayer, PauseLayer) {
     }
 
     void tryQuit(CCObject* sender) {
-        auto betterEscape = Loader::get()->getLoadedMod("ecuet.better-escape");
-        auto shift = CCKeyboardDispatcher::get()->getShiftKeyPressed();
-        auto actualExit = !betterEscape || shift || sender != nullptr;
-        if (!actualExit) {
-            PauseLayer::tryQuit(sender);
-            return;
-        }
-
         auto editor = typeinfo_cast<PauseEditor*>(getChildByID(EDITOR_ID));
         if (!editor || !editor->shouldWarnBeforeExit()) {
             PauseLayer::tryQuit(sender);
@@ -4212,24 +3153,6 @@ class $modify(PauseMenuStudioLayer, PauseLayer) {
         NodeIDs::provideFor(this);
         if (!Mod::get()->getSettingValue<bool>("enabled")) return;
 
-        // Jukebox intentionally overrides LevelTools::getAudioTitle() with the
-        // active NONG title. Geometry Dash also uses that function for the
-        // stock PauseLayer heading of official levels, so after Jukebox has
-        // initialized a second pause can incorrectly show the remix title.
-        // The real level name was captured before PlayLayer::init; restore only
-        // the already-created pause label and leave Jukebox's song metadata
-        // and selected NONG untouched.
-        if (auto play = PlayLayer::get()) {
-            if (auto level = play->m_level) {
-                auto const name = stableLevelName(play, level);
-                if (!name.empty()) {
-                    if (auto title = typeinfo_cast<CCLabelBMFont*>(getChildByIDRecursive("level-name"))) {
-                        title->setString(name.c_str());
-                    }
-                }
-            }
-        }
-
         auto const savedSchema = Mod::get()->getSavedValue<int>("layout-schema", 0);
         if (savedSchema < LAYOUT_SCHEMA) {
             auto generationKey = layoutGenerationStorageKey();
@@ -4243,14 +3166,12 @@ class $modify(PauseMenuStudioLayer, PauseLayer) {
             cards->setPosition({size.width / 2.f, 72.f});
             addChild(cards, 10);
         }
-        if (auto guard = VolumeGeometryGuard::create(this)) addChild(guard, 999);
         applyPreset(this);
         std::vector<InitialPosition> initialPositions;
         captureResetPositions(this, this, initialPositions);
         restorePositions(this);
         applyHiddenVisibility(this);
-        alignJukeboxSongBlock(this);
-        fixJukeboxDiscPosition(this);
+        alignSongCard(this);
         if (auto editor = PauseEditor::create(this, std::move(initialPositions))) addChild(editor, 1000);
         if (auto guard = EntranceLayoutGuard::create(this)) addChild(guard, 998);
     }

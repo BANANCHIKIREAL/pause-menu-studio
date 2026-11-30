@@ -1,30 +1,25 @@
 {
-    "geode": "5.9.0",
+    "geode": "6.0.0",
     "gd": {
-        "win": "2.2081",
-        "android": "2.2081"
+        "win": "2.2091",
+        "android": "2.2091"
     },
     "id": "bananchikireal.pause-menu-studio",
     "name": "Pause Menu Studio",
-    "version": "v4.7.0",
+    "version": "v1.0.0",
     "developer": "BANANCHIKIREAL",
     "description": "Move pause-menu elements, save named layouts, and add configurable level, song, coin, and difficulty cards.",
     "links": {
-        "homepage": "https://pause-menu-studio.vercel.app",
         "source": "https://github.com/BANANCHIKIREAL/pause-menu-studio",
         "community": "https://discord.gg/Knh3YUUR3"
     },
     "tags": [
         "interface",
         "customization",
-        "online"
+        "utility"
     ],
     "resources": {
-        "files": [
-            "resources/update-chime.ogg"
-        ],
         "sprites": [
-            "resources/download-icon.png",
             "resources/apply-layout-icon.png",
             "resources/arrow-icon.png",
             "resources/close-icon.png",
@@ -47,49 +42,9 @@
         ]
     },
     "dependencies": {
-        "fleym.nongd": {
-            "version": ">=3.6.2",
-            "required": false
-        },
-        "colon.gold_user_coins": {
-            "version": ">=v2.0.4",
-            "required": false
-        },
-        "hiimjustin000.demons_in_between": {
-            "version": ">=v1.7.0",
-            "required": false
-        },
-        "minemaker0430.gddp_integration": {
-            "version": ">=v1.1.16",
-            "required": false
-        },
-        "hiimjustin000.integrated_demonlist": {
-            "version": ">=v1.7.13",
-            "required": false
-        },
-        "bananchikireal.global-demonlist-rank": {
-            "version": ">=v1.2.0",
-            "required": false
-        },
-        "adyagd.godlikefaces": {
-            "version": ">=v1.1.10",
-            "required": false
-        },
-        "nwo5.better_volume": {
-            "version": ">=v2.1.4",
-            "required": false
-        },
-        "ecuet.better-escape": {
-            "version": ">=v1.0.1",
-            "required": false
-        },
-        "dankmeme.globed2": {
-            "version": ">=v2.1.2",
-            "required": false
-        },
-        "uproxide.more_difficulties": {
-            "version": ">=v1.9.3",
-            "required": false
+        "geode.node-ids": {
+            "version": ">=v1.24.0",
+            "required": true
         }
     },
     "settings": {
@@ -125,13 +80,6 @@
             "default": false,
             "enable-if": "enabled"
         },
-        "show-coins": {
-            "type": "bool",
-            "name": "Coins",
-            "description": "Shows how many user coins the level contains.",
-            "default": false,
-            "enable-if": "enabled"
-        },
         "show-difficulty": {
             "type": "bool",
             "name": "Difficulty",
@@ -139,66 +87,9 @@
             "default": false,
             "enable-if": "enabled"
         },
-        "show-demon-rank": {
-            "type": "bool",
-            "name": "Demonlist position",
-            "description": "Shows available AREDL, Pemonlist, and Global Demonlist positions through their optional integrations.",
-            "default": true,
-            "enable-if": "enabled"
-        },
-        "show-globed-player-count": {
-            "type": "bool",
-            "name": "Globed player count",
-            "description": "Shows the live number of Globed players in the current level inside the Difficulty card.",
-            "default": true,
-            "enable-if": "enabled && show-difficulty"
-        },
         "editor-title": {
             "type": "title",
             "name": "Layout editor"
-        },
-        "edit-on-open": {
-            "type": "bool",
-            "name": "Edit mode on open",
-            "description": "Opens the pause menu in drag mode. You can also use the EDIT button in the pause menu.",
-            "default": false,
-            "enable-if": "enabled"
-        },
-        "edit-button-offset-x": {
-            "type": "int",
-            "name": "EDIT button X offset",
-            "description": "Moves the EDIT button horizontally from its default top-right position.",
-            "default": 0,
-            "min": -400,
-            "max": 400,
-            "enable-if": "enabled",
-            "control": {
-                "arrows": true,
-                "arrow-step": 5,
-                "big-arrows": true,
-                "big-arrow-step": 25,
-                "slider": true,
-                "slider-step": 5,
-                "input": true
-            }
-        },
-        "edit-button-offset-y": {
-            "type": "int",
-            "name": "EDIT button Y offset",
-            "description": "Moves the EDIT button vertically from its default top-right position.",
-            "default": 0,
-            "min": -300,
-            "max": 300,
-            "enable-if": "enabled",
-            "control": {
-                "arrows": true,
-                "arrow-step": 5,
-                "big-arrows": true,
-                "big-arrow-step": 25,
-                "slider": true,
-                "slider-step": 5,
-                "input": true
-            }
         },
         "edit-button-scale": {
             "type": "float",
@@ -225,20 +116,6 @@
             "default": false,
             "enable-if": "enabled"
         },
-        "separate-mode-layouts": {
-            "type": "bool",
-            "name": "Separate layouts by mode",
-            "description": "Keeps positions, hidden blocks, and named layouts separate for normal, platformer, creator, and creator-platformer pause menus.",
-            "default": true,
-            "enable-if": "enabled"
-        },
-        "advanced-transform": {
-            "type": "bool",
-            "name": "Advanced transform controls",
-            "description": "Adds rotation, opacity, and drawing-layer controls to the selected-block panel in Edit Mode.",
-            "default": true,
-            "enable-if": "enabled"
-        },
         "undo-history-limit": {
             "type": "int",
             "name": "Undo history size",
@@ -256,38 +133,6 @@
                 "slider-step": 10,
                 "input": true
             }
-        },
-        "updates-title": {
-            "type": "title",
-            "name": "Update notifications"
-        },
-        "check-updates-on-startup": {
-            "type": "bool",
-            "name": "Check on startup",
-            "description": "Checks GitHub for a newer Pause Menu Studio release while Geode is loading. Manual checks from Edit Mode remain available when disabled.",
-            "default": true,
-            "enable-if": "enabled"
-        },
-        "show-update-loading-banner": {
-            "type": "bool",
-            "name": "Loading-screen banner",
-            "description": "Shows the available-version banner on Geometry Dash's Geode loading screen.",
-            "default": true,
-            "enable-if": "enabled && check-updates-on-startup"
-        },
-        "play-update-sound": {
-            "type": "bool",
-            "name": "Update notification sound",
-            "description": "Plays a short, calm two-note chime once when the loading-screen update banner appears.",
-            "default": true,
-            "enable-if": "enabled && check-updates-on-startup && show-update-loading-banner"
-        },
-        "show-update-badges": {
-            "type": "bool",
-            "name": "Update badges",
-            "description": "Shows the red exclamation mark above the pause-menu Edit button and the Updates toolbar button.",
-            "default": true,
-            "enable-if": "enabled"
         }
     }
 }

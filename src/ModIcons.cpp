@@ -11,8 +11,9 @@ using namespace geode::prelude;
 
 namespace pause_menu_studio::mod_icons {
 namespace {
-CCDrawNode* roundedStencil(CCSize size, float radius) {
-    auto stencil = CCDrawNode::create();
+CCDrawNode* roundedPlate(CCSize size, ccColor3B color) {
+    auto plate = CCDrawNode::create();
+    auto const radius = std::min(5.f, std::min(size.width, size.height) / 2.f);
     std::vector<CCPoint> points;
     constexpr int cornerSegments = 6;
 
@@ -31,11 +32,12 @@ CCDrawNode* roundedStencil(CCSize size, float radius) {
     appendCorner({size.width - radius, size.height - radius}, 0.f);
     appendCorner({radius, size.height - radius}, 90.f);
     appendCorner({radius, radius}, 180.f);
-    stencil->drawPolygon(
+    plate->drawPolygon(
         points.data(), static_cast<unsigned int>(points.size()),
-        {1.f, 1.f, 1.f, 1.f}, 0.f, {0.f, 0.f, 0.f, 0.f}
+        {color.r / 255.f, color.g / 255.f, color.b / 255.f, .92f},
+        0.f, {0.f, 0.f, 0.f, 0.f}
     );
-    return stencil;
+    return plate;
 }
 }
 
@@ -60,12 +62,7 @@ CCNode* labeledButton(
     auto visual = CCNode::create();
     visual->setContentSize(size);
 
-    auto tile = CCScale9Sprite::create("square02_001.png");
-    tile->setContentSize(size);
-    tile->setPosition({size.width / 2.f, size.height / 2.f});
-    tile->setColor(color);
-    tile->setOpacity(210);
-    visual->addChild(tile, -1);
+    visual->addChild(roundedPlate(size, color), -1);
 
     auto iconX = caption.empty() ? size.width / 2.f : 17.f;
     if (auto icon = create(iconName, iconSize)) {
@@ -93,18 +90,9 @@ CCNode* iconButton(
     auto visual = CCNode::create();
     visual->setContentSize(size);
 
-    // Keep the original compact action-tile texture. Clip only its outer corners;
-    // swapping to a different GD panel sprite distorts into strips at 30x26.
-    auto tile = CCScale9Sprite::create("square02_001.png");
-    tile->setContentSize(size);
-    tile->setPosition({size.width / 2.f, size.height / 2.f});
-    tile->setColor(color);
-    tile->setOpacity(210);
-    auto clip = CCClippingNode::create(roundedStencil(size, 4.5f));
-    clip->setAlphaThreshold(.05f);
-    clip->setContentSize(size);
-    clip->addChild(tile);
-    visual->addChild(clip, -1);
+    // Draw the plate directly so small buttons don't inherit oversized
+    // nine-slice borders from the game or a texture pack.
+    visual->addChild(roundedPlate(size, color), -1);
 
     if (auto icon = create(iconName, iconSize)) {
         icon->setPosition({size.width / 2.f, size.height / 2.f});

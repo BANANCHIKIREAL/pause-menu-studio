@@ -1,7 +1,0 @@
-{
-  "schema": 1,
-  "version": "v4.7.0",
-  "url": "https://github.com/BANANCHIKIREAL/pause-menu-studio/releases/download/v4.7.0/bananchikireal.pause-menu-studio.geode",
-  "digest": "sha256:132606b904b8c9c497dbaa504d059d097368b5044c4a58b5af9cf8e4fc7255ae",
-  "release_notes": "## Difficulty and editor controls\n\n- FIXED: Unrated levels no longer display a fake 0-star reward.\n- NEW: Globed totals 14, 25, 42, 52, 67, and 69 animate through rainbow colors and return to cyan for every other total.\n- NEW: The pause-menu EDIT button has independent X offset, Y offset, and size settings.\n- COMPATIBILITY: Added More Difficulties v1.9.3 faces and rating effects."
-}
