@@ -8,7 +8,7 @@
     "name": "Pause Menu Studio",
     "version": "v1.0.0",
     "developer": "BANANCHIKIREAL",
-    "description": "Move pause-menu elements, save named layouts, and add configurable level, song, coin, and difficulty cards.",
+    "description": "Move pause-menu elements, save named layouts, and add configurable level, song, and difficulty cards.",
     "links": {
         "source": "https://github.com/BANANCHIKIREAL/pause-menu-studio",
         "community": "https://discord.gg/Knh3YUUR3"
@@ -25,7 +25,6 @@
             "resources/close-icon.png",
             "resources/copy-icon.png",
             "resources/done-icon.png",
-            "resources/edit-icon.png",
             "resources/generic-block-icon.png",
             "resources/layouts-icon.png",
             "resources/move-icon.png",
@@ -114,6 +113,15 @@
             "name": "Snap to grid",
             "description": "Rounds the final position to a 5-unit grid after you release the element. Dragging remains smooth.",
             "default": false,
+            "enable-if": "enabled"
+        },
+        "transform-panel-actions": {
+            "type": "button",
+            "name": "Transform panel position",
+            "description": "Returns the floating transform panel to its automatic position near the selected block.",
+            "buttons": {
+                "reset": "Reset Position"
+            },
             "enable-if": "enabled"
         },
         "undo-history-limit": {

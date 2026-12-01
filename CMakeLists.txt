@@ -6,8 +6,17 @@ set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 
 project(PauseMenuStudio VERSION 1.0.0)
 
-file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS src/*.cpp)
-add_library(${PROJECT_NAME} SHARED ${SOURCES})
+add_library(${PROJECT_NAME} SHARED
+    src/AdvancedTransformPopup.cpp
+    src/BlockIcons.cpp
+    src/HiddenBlocks.cpp
+    src/HiddenBlocksPopup.cpp
+    src/InfoCards.cpp
+    src/LayoutProfilePopups.cpp
+    src/LayoutProfiles.cpp
+    src/ModIcons.cpp
+    src/main.cpp
+)
 
 if (NOT DEFINED ENV{GEODE_SDK})
     message(FATAL_ERROR "Unable to find Geode SDK. Define GEODE_SDK first.")

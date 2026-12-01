@@ -11,7 +11,9 @@
 #include "HiddenBlocks.hpp"
 #include "HiddenBlocksPopup.hpp"
 #include "BlockIcons.hpp"
+#include "InfoCards.hpp"
 #include "ModIcons.hpp"
+#include "TransformPanelPosition.hpp"
 
 #include <algorithm>
 #include <array>
@@ -29,8 +31,15 @@
 using namespace geode::prelude;
 
 namespace {
+namespace transform_panel = pause_menu_studio::transform_panel;
+
 constexpr char const* EDITOR_ID = "pause-menu-editor";
-constexpr char const* CARDS_ID = "pause-menu-cards";
+constexpr auto CARDS_ID = pause_menu_studio::info_cards::containerID;
+constexpr char const* PANEL_POSITION_KEY = "transform-panel-position";
+constexpr char const* PANEL_ACTIONS_SETTING = "transform-panel-actions";
+constexpr float BOTTOM_TOOLBAR_WIDTH = 520.f;
+constexpr float BOTTOM_TOOLBAR_SCALE = .78f;
+constexpr char const* EDIT_SPRITE = "GJ_editBtn_001.png";
 constexpr float GRID = 5.f;
 constexpr int LAYOUT_SCHEMA = 2;
 constexpr std::array<std::string_view, 3> INFO_CARD_IDS {
@@ -167,13 +176,11 @@ std::string nodeKey(CCNode* node) {
     return result + nodePath(node);
 }
 
-std::string xKey(CCNode* node) { return "position-x/" + nodeKey(node); }
-std::string yKey(CCNode* node) { return "position-y/" + nodeKey(node); }
-std::string scaleXKey(CCNode* node) { return "scale-x/" + nodeKey(node); }
-std::string scaleYKey(CCNode* node) { return "scale-y/" + nodeKey(node); }
-std::string rotationKey(CCNode* node) { return "rotation/" + nodeKey(node); }
-std::string opacityKey(CCNode* node) { return "opacity/" + nodeKey(node); }
-std::string zOrderKey(CCNode* node) { return "z-order/" + nodeKey(node); }
+bool hasSavedPosition(CCNode* node) {
+    auto const key = nodeKey(node);
+    auto mod = Mod::get();
+    return mod->hasSavedValue("position-x/" + key) && mod->hasSavedValue("position-y/" + key);
+}
 
 std::optional<int> nodeOpacity(CCNode* node) {
     if (auto rgba = node ? typeinfo_cast<CCRGBAProtocol*>(node) : nullptr) {
@@ -192,10 +199,9 @@ bool setNodeOpacity(CCNode* node, int opacity) {
 void setEditableNodeScale(CCNode* node, float scaleX, float scaleY) {
     if (!node) return;
     if (auto button = typeinfo_cast<CCMenuItemSpriteExtra*>(node)) {
-        // The stock press animation writes a uniform scale and can overwrite
-        // a saved X/Y transform. Keep stock animation on untouched buttons.
-        if (std::abs(button->m_baseScale - scaleX) > .001f ||
-            std::abs(button->m_baseScale - scaleY) > .001f) {
+        // Preserve the stock press animation for proportional resizing. Its
+        // uniform scale cannot represent a legacy stretched or flipped button.
+        if (std::abs(scaleX - scaleY) > .001f) {
             button->m_animationEnabled = false;
         }
         button->m_baseScale = scaleX;
@@ -212,12 +218,6 @@ bool isInformationCard(CCNode* node) {
 
 std::string informationCardPath(std::string_view id) {
     return "/" + safeKey(CARDS_ID) + "/" + safeKey(std::string(id));
-}
-
-bool isInformationCardPath(std::string_view path) {
-    return std::ranges::any_of(INFO_CARD_IDS, [path](auto id) {
-        return path == informationCardPath(id);
-    });
 }
 
 std::unordered_set<std::string> informationCardsInSnapshot(
@@ -241,48 +241,57 @@ std::unordered_set<std::string> informationCardsInActiveLayout() {
 
 void savePosition(CCNode* node) {
     if (!node) return;
-    Mod::get()->setSavedValue<double>(xKey(node), node->getPositionX());
-    Mod::get()->setSavedValue<double>(yKey(node), node->getPositionY());
-    Mod::get()->setSavedValue<double>(scaleXKey(node), node->getScaleX());
-    Mod::get()->setSavedValue<double>(scaleYKey(node), node->getScaleY());
-    Mod::get()->setSavedValue<double>(rotationKey(node), node->getRotation());
-    Mod::get()->setSavedValue<int>(zOrderKey(node), node->getZOrder());
+    auto const key = nodeKey(node);
+    auto mod = Mod::get();
+    mod->setSavedValue<double>("position-x/" + key, node->getPositionX());
+    mod->setSavedValue<double>("position-y/" + key, node->getPositionY());
+    mod->setSavedValue<double>("scale-x/" + key, node->getScaleX());
+    mod->setSavedValue<double>("scale-y/" + key, node->getScaleY());
+    mod->setSavedValue<double>("rotation/" + key, node->getRotation());
+    mod->setSavedValue<int>("z-order/" + key, node->getZOrder());
     if (auto opacity = nodeOpacity(node)) {
-        Mod::get()->setSavedValue<int>(opacityKey(node), *opacity);
+        mod->setSavedValue<int>("opacity/" + key, *opacity);
     }
 }
 
-void restorePositions(CCNode* node, CCNode* skip = nullptr) {
-    if (!node || node == skip || isEditorUI(node)) return;
+void restorePositions(CCNode* node) {
+    if (!node || isEditorUI(node)) return;
     auto mod = Mod::get();
-    auto keyX = xKey(node);
-    auto keyY = yKey(node);
+    auto const key = nodeKey(node);
+    auto const keyX = "position-x/" + key;
+    auto const keyY = "position-y/" + key;
     if (mod->hasSavedValue(keyX) && mod->hasSavedValue(keyY)) {
         node->setPosition({
             static_cast<float>(mod->getSavedValue<double>(keyX)),
             static_cast<float>(mod->getSavedValue<double>(keyY)),
         });
     }
-    if (mod->hasSavedValue(scaleXKey(node)) && mod->hasSavedValue(scaleYKey(node))) {
-        setEditableNodeScale(
-            node,
-            static_cast<float>(mod->getSavedValue<double>(scaleXKey(node))),
-            static_cast<float>(mod->getSavedValue<double>(scaleYKey(node)))
-        );
+    auto const scaleX = "scale-x/" + key;
+    auto const scaleY = "scale-y/" + key;
+    if (mod->hasSavedValue(scaleX) && mod->hasSavedValue(scaleY)) {
+        auto const x = static_cast<float>(mod->getSavedValue<double>(scaleX));
+        auto const y = static_cast<float>(mod->getSavedValue<double>(scaleY));
+        auto button = typeinfo_cast<CCMenuItemSpriteExtra*>(node);
+        // The entrance guard can run during a press. Once its base scale is
+        // correct, leave the temporary pressed scale to Geometry Dash.
+        if (!button || !button->m_animationEnabled || std::abs(button->m_baseScale - x) > .001f ||
+            std::abs(button->m_baseScale - y) > .001f) {
+            setEditableNodeScale(node, x, y);
+        }
     }
-    if (mod->hasSavedValue(rotationKey(node))) {
-        node->setRotation(static_cast<float>(mod->getSavedValue<double>(rotationKey(node))));
+    if (auto const rotation = "rotation/" + key; mod->hasSavedValue(rotation)) {
+        node->setRotation(static_cast<float>(mod->getSavedValue<double>(rotation)));
     }
-    if (mod->hasSavedValue(opacityKey(node))) {
-        setNodeOpacity(node, mod->getSavedValue<int>(opacityKey(node)));
+    if (auto const opacity = "opacity/" + key; mod->hasSavedValue(opacity)) {
+        setNodeOpacity(node, mod->getSavedValue<int>(opacity));
     }
-    if (mod->hasSavedValue(zOrderKey(node))) {
-        node->_setZOrder(mod->getSavedValue<int>(zOrderKey(node)));
+    if (auto const zOrder = "z-order/" + key; mod->hasSavedValue(zOrder)) {
+        node->_setZOrder(mod->getSavedValue<int>(zOrder));
     }
     // Cards are logical blocks. Their internal nodes do not have
     // independent editor transforms.
     if (isInformationCard(node)) return;
-    for (auto child : CCArrayExt<CCNode*>(node->getChildren())) restorePositions(child, skip);
+    for (auto child : CCArrayExt<CCNode*>(node->getChildren())) restorePositions(child);
     node->sortAllChildren();
 }
 
@@ -325,8 +334,7 @@ void captureResetPositions(CCNode* node, CCNode* owner, std::vector<InitialPosit
     // tear those animations apart when their positions are restored.
     if (
         node != owner &&
-        Mod::get()->hasSavedValue(xKey(node)) &&
-        Mod::get()->hasSavedValue(yKey(node))
+        hasSavedPosition(node)
     ) {
         positions.push_back({
             WeakRef<CCNode>(node), node->getPosition(), node->getScaleX(), node->getScaleY(),
@@ -348,8 +356,7 @@ void captureCurrentSnapshot(
     if (!node || isEditorUI(node)) return;
     if (
         node != owner &&
-        Mod::get()->hasSavedValue(xKey(node)) &&
-        Mod::get()->hasSavedValue(yKey(node))
+        hasSavedPosition(node)
     ) {
         auto path = nodePath(node);
         pause_menu_studio::profiles::Transform transform {
@@ -407,7 +414,7 @@ CCNode* findByLogicalID(CCNode* root, std::string_view wanted) {
     return nullptr;
 }
 
-void alignSongCard(CCNode* root) {
+void alignSongCard(CCNode* root, bool respectSavedPosition = true) {
     auto widget = typeinfo_cast<CustomSongWidget*>(
         hasLogicalID(root, "song-card") ? root : findByLogicalID(root, "song-card")
     );
@@ -417,7 +424,7 @@ void alignSongCard(CCNode* root) {
     if (!cards || cards->getID() != CARDS_ID) return;
 
     // A manually positioned song card keeps its saved position.
-    if (Mod::get()->hasSavedValue(xKey(widget)) && Mod::get()->hasSavedValue(yKey(widget))) return;
+    if (respectSavedPosition && hasSavedPosition(widget)) return;
 
     auto visibleBounds = [&] {
         std::array<CCPoint, 4> corners {{
@@ -479,20 +486,6 @@ bool hasAncestorWithLogicalID(CCNode* node, CCNode* owner, std::string_view want
         if (hasLogicalID(current, wanted)) return true;
     }
     return false;
-}
-
-CCNode* findDeepest(CCNode* root, CCPoint world) {
-    if (!root || !root->isVisible() || isEditorUI(root)) return nullptr;
-    auto children = root->getChildren();
-    if (children) {
-        for (int index = static_cast<int>(children->count()) - 1; index >= 0; --index) {
-            if (auto found = findDeepest(static_cast<CCNode*>(children->objectAtIndex(index)), world)) return found;
-        }
-    }
-    // Menus and layers frequently cover the entire screen. Selecting one when
-    // the user clicks empty space makes every contained button move at once.
-    if (isEditorContainer(root)) return nullptr;
-    return pointInside(root, world) ? root : nullptr;
 }
 
 CCNode* promoteSelection(CCNode* node, PauseLayer* owner) {
@@ -576,87 +569,6 @@ std::vector<std::vector<CCNode*>> logicalSelectionsAt(PauseLayer* owner, CCPoint
     return result;
 }
 
-GJFeatureState featureStateForLevel(GJGameLevel* level) {
-    if (!level) return GJFeatureState::None;
-    if (level->m_isEpic >= 3) return GJFeatureState::Mythic;
-    if (level->m_isEpic == 2) return GJFeatureState::Legendary;
-    if (level->m_isEpic == 1) return GJFeatureState::Epic;
-    if (level->m_featured >= 1) return GJFeatureState::Featured;
-    return GJFeatureState::None;
-}
-
-CCNode* createDifficultyVisual(GJGameLevel* level) {
-    auto difficulty = level->getAverageDifficulty();
-    if (
-        difficulty <= static_cast<int>(GJDifficulty::Auto) &&
-        !level->m_autoLevel &&
-        level->m_levelType == GJLevelType::Main
-    ) {
-        auto stars = level->m_stars.value();
-        if (stars <= 2) difficulty = static_cast<int>(GJDifficulty::Easy);
-        else if (stars == 3) difficulty = static_cast<int>(GJDifficulty::Normal);
-        else if (stars <= 5) difficulty = static_cast<int>(GJDifficulty::Hard);
-        else if (stars <= 7) difficulty = static_cast<int>(GJDifficulty::Harder);
-        else if (stars <= 9) difficulty = static_cast<int>(GJDifficulty::Insane);
-        else difficulty = static_cast<int>(GJDifficulty::Demon);
-    }
-    if (static_cast<int>(level->m_demon) != 0) {
-        difficulty = GJGameLevel::demonIconForDifficulty(
-            static_cast<DemonDifficultyType>(level->m_demonDifficulty)
-        );
-    }
-    auto icon = GJDifficultySprite::create(difficulty, GJDifficultyName::Short);
-    if (icon) icon->updateFeatureState(featureStateForLevel(level));
-    return icon;
-}
-
-char const* difficultyName(GJGameLevel* level) {
-    if (!level) return "Unknown";
-    if (level->m_autoLevel) return "Auto";
-    if (static_cast<int>(level->m_demon) != 0) {
-        switch (level->m_demonDifficulty) {
-            case 3: return "Easy Demon";
-            case 4: return "Medium Demon";
-            case 5: return "Insane Demon";
-            case 6: return "Extreme Demon";
-            default: return "Hard Demon";
-        }
-    }
-    // Official levels frequently keep m_difficulty as NA. Use the same value
-    // Geometry Dash uses to build the difficulty face so the text agrees with
-    // the icon for both official and online levels.
-    auto difficulty = level->getAverageDifficulty();
-    if (
-        difficulty <= static_cast<int>(GJDifficulty::Auto) &&
-        level->m_levelType == GJLevelType::Main
-    ) {
-        auto stars = level->m_stars.value();
-        if (stars <= 2) difficulty = static_cast<int>(GJDifficulty::Easy);
-        else if (stars == 3) difficulty = static_cast<int>(GJDifficulty::Normal);
-        else if (stars <= 5) difficulty = static_cast<int>(GJDifficulty::Hard);
-        else if (stars <= 7) difficulty = static_cast<int>(GJDifficulty::Harder);
-        else if (stars <= 9) difficulty = static_cast<int>(GJDifficulty::Insane);
-        else difficulty = static_cast<int>(GJDifficulty::Demon);
-    }
-    switch (static_cast<GJDifficulty>(difficulty)) {
-        case GJDifficulty::Auto: return "Auto";
-        case GJDifficulty::Easy: return "Easy";
-        case GJDifficulty::Normal: return "Normal";
-        case GJDifficulty::Hard: return "Hard";
-        case GJDifficulty::Harder: return "Harder";
-        case GJDifficulty::Insane: return "Insane";
-        default: return "Unrated";
-    }
-}
-
-CCScale9Sprite* panel(CCSize size) {
-    auto bg = CCScale9Sprite::create("square02_001.png");
-    bg->setContentSize(size);
-    bg->setColor({20, 15, 35});
-    bg->setOpacity(215);
-    return bg;
-}
-
 bool editorKeyboardShortcutsBlocked(CCNode* node) {
     if (!node || !node->isVisible()) return false;
     if (auto input = typeinfo_cast<TextInput*>(node); input && input->isFocused()) {
@@ -678,151 +590,12 @@ bool editorKeyboardShortcutsBlocked() {
     return editorKeyboardShortcutsBlocked(CCDirector::sharedDirector()->getRunningScene());
 }
 
-void addLabel(CCNode* parent, std::string const& text, CCPoint pos, float scale, ccColor3B color = {255, 255, 255}) {
-    auto label = CCLabelBMFont::create(text.c_str(), "bigFont.fnt");
-    label->setPosition(pos);
-    label->setScale(scale);
-    label->setColor(color);
-    label->limitLabelWidth(parent->getContentWidth() - 14.f, scale, .1f);
-    parent->addChild(label);
-}
-
-CustomSongWidget* createSongCard(GJGameLevel* level) {
-    if (!level) return nullptr;
-
-    auto const isRobTopSong = level->m_songID <= 0;
-    auto const songIDs = std::string(level->m_songIDs);
-    auto const sfxIDs = std::string(level->m_sfxIDs);
-    auto const hasMultiAssets = !songIDs.empty() || !sfxIDs.empty();
-    SongInfoObject* info = nullptr;
-    if (hasMultiAssets) {
-        auto const creator = level->m_creatorName.empty()
-            ? std::string("Unknown")
-            : level->m_creatorName;
-        info = SongInfoObject::create(
-            level->m_songID,
-            level->m_levelName,
-            creator,
-            0,
-            0.f,
-            "",
-            0,
-            "",
-            false,
-            0,
-            0
-        );
-    }
-    else if (isRobTopSong) {
-        info = LevelTools::getSongObject(level->m_audioTrack);
-    }
-    else {
-        info = MusicDownloadManager::sharedState()->getSongInfoObject(level->m_songID);
-        if (!info) info = SongInfoObject::create(level->m_songID);
-    }
-    if (!info) return nullptr;
-
-    auto widget = CustomSongWidget::create(
-        info,
-        nullptr,
-        false,
-        false,
-        true,
-        isRobTopSong,
-        false,
-        false,
-        0,
-        false,
-        false
-    );
-    if (widget) {
-        widget->setID("song-card");
-        if (hasMultiAssets) {
-            widget->updateWithMultiAssets(level->m_songIDs, level->m_sfxIDs, level->m_songSize);
-        }
-    }
-    return widget;
-}
-
-CCNode* createInfoCards(std::unordered_set<std::string> const& forcedCards = {}) {
-    auto play = PlayLayer::get();
-    auto level = play ? play->m_level : nullptr;
-    if (!level) return nullptr;
-
-    auto cards = CCNode::create();
-    cards->setID(CARDS_ID);
-    cards->setContentSize({360.f, 130.f});
-    cards->setAnchorPoint({.5f, .5f});
-    cards->ignoreAnchorPointForPosition(false);
-
-    std::vector<CCNode*> built;
-    if (Mod::get()->getSettingValue<bool>("show-level") || forcedCards.contains("level-card")) {
-        auto card = panel({145.f, 60.f});
-        card->setID("level-card");
-        addLabel(card, level->m_levelName, {72.5f, 40.f}, .55f);
-        auto creator = level->m_creatorName.empty() ? "Local level" : "by " + std::string(level->m_creatorName.c_str());
-        addLabel(card, creator, {72.5f, 18.f}, .32f, {190, 120, 255});
-        built.push_back(card);
-    }
-    if (Mod::get()->getSettingValue<bool>("show-song") || forcedCards.contains("song-card")) {
-        if (auto song = createSongCard(level)) {
-            song->setPosition({0.f, 0.f});
-            cards->addChild(song);
-            alignSongCard(song);
-        }
-    }
-    if (Mod::get()->getSettingValue<bool>("show-difficulty") || forcedCards.contains("difficulty-card")) {
-        auto card = panel({108.f, 72.f});
-        card->setID("difficulty-card");
-        if (auto icon = createDifficultyVisual(level)) {
-            icon->setID("difficulty-icon");
-            auto const maxIconHeight = 45.f;
-            if (icon->getScaledContentHeight() > maxIconHeight) {
-                icon->setScale(icon->getScale() * maxIconHeight / icon->getScaledContentHeight());
-            }
-            icon->setPosition({54.f, 45.f});
-            card->addChild(icon);
-        }
-
-        auto const ratedStars = level->m_stars.value();
-        if (ratedStars > 0) {
-            auto stars = CCLabelBMFont::create(std::to_string(ratedStars).c_str(), "bigFont.fnt");
-            stars->setID("star-count");
-            stars->setAnchorPoint({1.f, .5f});
-            stars->setPosition({53.f, 15.f});
-            stars->setScale(.3f);
-            card->addChild(stars);
-
-            auto starIcon = CCSprite::createWithSpriteFrameName("GJ_starsIcon_001.png");
-            starIcon->setID("star-icon");
-            starIcon->setAnchorPoint({0.f, .5f});
-            starIcon->setPosition({57.f, 15.f});
-            starIcon->setScale(.3f);
-            card->addChild(starIcon);
-        }
-
-        built.push_back(card);
-    }
-
-    float gap = 5.f;
-    float total = -gap;
-    for (auto card : built) total += card->getContentWidth() + gap;
-    float x = (cards->getContentWidth() - total) / 2.f;
-    for (auto card : built) {
-        card->setAnchorPoint({0.f, .5f});
-        card->setPosition({x, 16.f});
-        cards->addChild(card);
-        x += card->getContentWidth() + gap;
-    }
-    if (total > cards->getContentWidth() && total > 0.f) {
-        auto rowScale = cards->getContentWidth() / total;
-        for (auto card : built) card->setScale(rowScale);
-    }
-    return cards;
-}
-
 class PauseEditor final : public CCLayer {
 public:
+    ~PauseEditor() override {
+        if (m_toggle) m_toggle->setTarget(nullptr, nullptr);
+    }
+
     static PauseEditor* create(PauseLayer* owner, std::vector<InitialPosition> initialPositions) {
         auto ret = new PauseEditor();
         if (ret && ret->init(owner, std::move(initialPositions))) { ret->autorelease(); return ret; }
@@ -895,7 +668,19 @@ public:
             });
         };
         m_deleteKey = bindRemove(KEY_Delete);
+        auto saved = Mod::get()->getSavedValue<std::vector<float>>(PANEL_POSITION_KEY);
+        if (saved.size() == 2 && transform_panel::validPosition({saved[0], saved[1]})) {
+            m_panelPosition = transform_panel::Point {saved[0], saved[1]};
+        }
         buildControls();
+        m_resetPanelKey = ButtonSettingPressedEventV3(Mod::get(), PANEL_ACTIONS_SETTING).listen(
+            [this](std::string_view action) {
+                if (action != "reset") return;
+                m_panelPosition.reset();
+                if (m_touchTarget == TouchTarget::PanelHandle) m_touchTarget = TouchTarget::Panel;
+                updateSelectionOutline();
+            }
+        );
         setEditing(false);
         return true;
     }
@@ -903,8 +688,23 @@ public:
     bool isDragging() const { return m_editing && m_dragging; }
     bool shouldWarnBeforeExit() const { return m_editing && m_hasEdits; }
 
+    void onEnter() override {
+        CCLayer::onEnter();
+        // Give floating controls precedence over stock menus they overlap.
+        handleTouchPriorityWith(m_bottomPanel, kCCMenuHandlerPriority - 1, false);
+        handleTouchPriorityWith(m_contextPanel, kCCMenuHandlerPriority - 2, false);
+    }
+
+    void onExit() override {
+        finishPanelDrag();
+        finishDrag();
+        m_activeTouch = nullptr;
+        CCLayer::onExit();
+    }
+
     bool ccTouchBegan(CCTouch* touch, CCEvent*) override {
         if (!m_editing || !m_owner) return false;
+        if (m_activeTouch) return true;
         auto world = touch->getLocation();
         if (m_preview) {
             auto returnButton = m_previewReturnMenu
@@ -912,15 +712,29 @@ public:
                 : nullptr;
             return returnButton && pointInside(returnButton, world) ? false : true;
         }
+        if (pointInside(m_contextPanel, world)) {
+            for (auto control : m_panelControls) {
+                if (pointInside(control, world)) return false;
+            }
+            auto onGroove = pointInside(m_scaleSlider->m_groove, world);
+            auto thumb = m_scaleSlider->m_touchLogic ? m_scaleSlider->m_touchLogic->m_thumb : nullptr;
+            if (onGroove || pointInside(thumb, world)) return false;
+
+            m_activeTouch = touch;
+            m_touchTarget = TouchTarget::Panel;
+            if (pointInside(m_panelHandle, world)) {
+                m_touchTarget = TouchTarget::PanelHandle;
+                m_panelDragOffset = convertToNodeSpace(world) - m_contextPanel->getPosition();
+                m_panelDragMoved = false;
+            }
+            return true;
+        }
+        if (pointInside(m_toggle.data(), world)) return false;
         for (auto control : m_controlItems) {
             if (pointInside(control, world)) return false;
         }
-        if (m_scaleSlider && m_contextPanel && m_contextPanel->isVisible()) {
-            auto onGroove = m_scaleSlider->m_groove && pointInside(m_scaleSlider->m_groove, world);
-            auto thumb = m_scaleSlider->m_touchLogic ? m_scaleSlider->m_touchLogic->m_thumb : nullptr;
-            auto onThumb = thumb && pointInside(thumb, world);
-            if (onGroove || onThumb) return false;
-        }
+        m_activeTouch = touch;
+        m_touchTarget = TouchTarget::Block;
         auto ctrl = CCKeyboardDispatcher::get()->getControlKeyPressed();
         auto selections = logicalSelectionsAt(m_owner, world);
         if (selections.empty()) {
@@ -961,11 +775,17 @@ public:
     }
 
     void ccTouchMoved(CCTouch* touch, CCEvent*) override {
+        if (touch != m_activeTouch) return;
+        if (m_touchTarget == TouchTarget::PanelHandle) {
+            moveTransformPanel(touch->getLocation());
+            return;
+        }
+        if (m_touchTarget != TouchTarget::Block) return;
         if (!m_editing || !m_moveEnabled || m_selectedNodes.empty() || (!m_pendingDrag && !m_dragging)) return;
         auto world = touch->getLocation();
         if (m_pendingDrag) {
             auto delta = world - m_pressWorld;
-            if (std::sqrt(delta.x * delta.x + delta.y * delta.y) < 4.f) return;
+            if (delta.x * delta.x + delta.y * delta.y < 16.f) return;
             m_hasLastSelectionPoint = false;
             m_pendingDrag = false;
             m_dragging = true;
@@ -974,15 +794,26 @@ public:
         updateSelectionOutline();
     }
 
-    void ccTouchEnded(CCTouch*, CCEvent*) override {
-        finishDrag();
+    void ccTouchEnded(CCTouch* touch, CCEvent*) override {
+        finishTouch(touch);
     }
 
-    void ccTouchCancelled(CCTouch*, CCEvent*) override {
-        finishDrag();
+    void ccTouchCancelled(CCTouch* touch, CCEvent*) override {
+        finishTouch(touch);
+    }
+
+    void update(float) override {
+        auto viewport = CCDirector::sharedDirector()->getWinSize();
+        if (viewport.width == getContentWidth() && viewport.height == getContentHeight()) return;
+        finishPanelDrag();
+        setContentSize(viewport);
+        m_bottomPanel->stopAllActions();
+        layoutBottomToolbar();
+        updateSelectionOutline();
     }
 
     void finishDrag() {
+        auto before = std::move(m_dragStart);
         if (m_pendingDrag) {
             m_pendingDrag = false;
             return;
@@ -1005,8 +836,8 @@ public:
         }
         keepSelectedGroupsReachable();
         auto after = captureStates(m_selectedNodes);
-        if (statesDiffer(m_dragStart, after)) {
-            pushUndoAction({m_dragStart, std::move(after)});
+        if (statesDiffer(before, after)) {
+            pushUndoAction({std::move(before), std::move(after)});
             m_hasEdits = true;
             for (auto node : m_selectedNodes) markTransformDirty(node);
         }
@@ -1018,6 +849,8 @@ public:
     }
 
 private:
+    enum class TouchTarget { Block, Panel, PanelHandle };
+
     struct NodeState {
         Ref<CCNode> node;
         CCPoint position;
@@ -1049,31 +882,27 @@ private:
     bool m_hasLastSelectionPoint = false;
     CCPoint m_lastSelectionPoint = CCPointZero;
     Label* m_modeLabel = nullptr;
-    Label* m_statusLabel = nullptr;
     Label* m_selectionLabel = nullptr;
     Label* m_selectionMetaLabel = nullptr;
-    CCMenuItemSpriteExtra* m_toggle = nullptr;
+    Ref<CCMenuItemSpriteExtra> m_toggle;
     CCMenu* m_historyMenu = nullptr;
     CCMenuItemSpriteExtra* m_undoButton = nullptr;
     CCMenuItemSpriteExtra* m_redoButton = nullptr;
-    CCMenuItemSpriteExtra* m_resetButton = nullptr;
-    CCMenuItemSpriteExtra* m_hideButton = nullptr;
-    CCMenuItemSpriteExtra* m_trashButton = nullptr;
     CCMenuItemSpriteExtra* m_moveButton = nullptr;
-    CCMenuItemSpriteExtra* m_transformButton = nullptr;
     CCSprite* m_moveIcon = nullptr;
     Label* m_moveLabel = nullptr;
-    CCSprite* m_toggleEditIcon = nullptr;
-    CCSprite* m_toggleDoneIcon = nullptr;
     CCScale9Sprite* m_modeBadge = nullptr;
-    CCMenu* m_profileMenu = nullptr;
-    CCMenu* m_scaleMenu = nullptr;
     Slider* m_scaleSlider = nullptr;
     TextInput* m_scaleInput = nullptr;
     CCScale9Sprite* m_bottomPanel = nullptr;
     CCMenu* m_toolbarRestoreMenu = nullptr;
-    CCMenuItemSpriteExtra* m_toolbarRestoreButton = nullptr;
     CCScale9Sprite* m_contextPanel = nullptr;
+    CCNode* m_panelHandle = nullptr;
+    std::optional<transform_panel::Point> m_panelPosition;
+    CCPoint m_panelDragOffset = CCPointZero;
+    bool m_panelDragMoved = false;
+    CCTouch* m_activeTouch = nullptr;
+    TouchTarget m_touchTarget = TouchTarget::Block;
     CCLayerColor* m_bottomAccent = nullptr;
     CCLayerColor* m_contextAccent = nullptr;
     CCMenu* m_previewReturnMenu = nullptr;
@@ -1082,8 +911,8 @@ private:
     CCPoint m_bottomPanelHomePosition = CCPointZero;
     CCDrawNode* m_selectionOutline = nullptr;
     std::array<CCLayerColor*, 4> m_focusShade {};
-    std::vector<CCDrawNode*> m_gridLines;
     std::vector<CCNode*> m_controlItems;
+    std::vector<CCNode*> m_panelControls;
     std::vector<InitialPosition> m_initialPositions;
     std::vector<EditAction> m_undo;
     std::vector<EditAction> m_redo;
@@ -1099,6 +928,37 @@ private:
     ListenerHandle m_downKey;
     ListenerHandle m_resetKey;
     ListenerHandle m_deleteKey;
+    ListenerHandle m_resetPanelKey;
+
+    transform_panel::Placement panelPlacement() const {
+        return transform_panel::Placement({getContentWidth(), getContentHeight()});
+    }
+
+    void moveTransformPanel(CCPoint world) {
+        auto const origin = convertToNodeSpace(world) - m_panelDragOffset;
+        auto const position = panelPlacement().clamp({origin.x, origin.y});
+        auto const current = m_contextPanel->getPosition();
+        if (position.x == current.x && position.y == current.y) return;
+        m_contextPanel->setPosition({position.x, position.y});
+        m_panelDragMoved = true;
+    }
+
+    void finishPanelDrag() {
+        if (m_touchTarget != TouchTarget::PanelHandle) return;
+        m_touchTarget = TouchTarget::Panel;
+        if (!m_panelDragMoved) return;
+        auto const origin = m_contextPanel->getPosition();
+        auto const position = panelPlacement().normalize({origin.x, origin.y});
+        m_panelPosition = position;
+        Mod::get()->setSavedValue<std::vector<float>>(PANEL_POSITION_KEY, {position.x, position.y});
+    }
+
+    void finishTouch(CCTouch* touch) {
+        if (touch != m_activeTouch) return;
+        m_activeTouch = nullptr;
+        if (m_touchTarget == TouchTarget::Block) finishDrag();
+        else finishPanelDrag();
+    }
 
     static bool isAncestorOf(CCNode* possibleAncestor, CCNode* node) {
         for (auto current = node ? node->getParent() : nullptr; current; current = current->getParent()) {
@@ -1214,7 +1074,7 @@ private:
         if (hasLogicalID(node, "options-button")) return "Options button";
         if (hasLogicalID(node, "practice-button")) return "Practice button";
         if (hasLogicalID(node, "edit-button")) return "Level editor button";
-        if (node == m_toggle) return "Edit button";
+        if (node == m_toggle.data()) return "Edit button";
         auto id = std::string(node->getID());
         return id.empty() ? "Unnamed block" : id;
     }
@@ -1222,7 +1082,7 @@ private:
     bool hasHistoricalTransform(CCNode* node) const {
         if (!node) return false;
         auto mod = Mod::get();
-        if (mod->hasSavedValue(xKey(node)) && mod->hasSavedValue(yKey(node))) return true;
+        if (hasSavedPosition(node)) return true;
 
         auto path = nodePath(node);
         if (path.empty()) return false;
@@ -1295,7 +1155,7 @@ private:
         std::function<void(CCNode*)> visit = [&](CCNode* node) {
             if (!node || node->getID() == EDITOR_ID) return;
             if (
-                node != m_owner && node != m_toggle && !node->isVisible() &&
+                node != m_owner && node != m_toggle.data() && !node->isVisible() &&
                 hasHistoricalTransform(node)
             ) {
                 auto group = logicalSelection(node, m_owner);
@@ -1303,7 +1163,7 @@ private:
                 std::vector<std::string> missingPaths;
                 std::string existingID;
                 for (auto member : group) {
-                    if (!member || member == m_toggle || member->isVisible() || !hasHistoricalTransform(member)) {
+                    if (!member || member == m_toggle.data() || member->isVisible() || !hasHistoricalTransform(member)) {
                         continue;
                     }
                     auto path = nodePath(member);
@@ -1522,32 +1382,6 @@ private:
         updateSelectionOutline();
     }
 
-    void scaleSelection(float factor) {
-        if (!m_editing || m_selectedNodes.empty()) return;
-        if (m_dragging || m_pendingDrag) finishDrag();
-        auto before = captureStates(m_selectedNodes);
-        for (auto node : m_selectedNodes) {
-            rememberInitialPosition(node);
-            auto largest = std::max(std::abs(node->getScaleX()), std::abs(node->getScaleY()));
-            if (largest <= .0001f) largest = 1.f;
-            auto target = std::clamp(largest * factor, .15f, 3.5f);
-            auto applied = target / largest;
-            setEditableNodeScale(
-                node, node->getScaleX() * applied, node->getScaleY() * applied
-            );
-        }
-        keepSelectedGroupsReachable();
-        auto after = captureStates(m_selectedNodes);
-        if (statesDiffer(before, after)) {
-            pushUndoAction({std::move(before), std::move(after)});
-            m_hasEdits = true;
-            for (auto node : m_selectedNodes) markTransformDirty(node);
-        }
-        updateHistoryButtons();
-        updateSelectionLabel();
-        updateSelectionOutline();
-    }
-
     void resetSelectionScale() {
         if (!m_editing || m_selectedNodes.empty()) return;
         if (m_dragging || m_pendingDrag) finishDrag();
@@ -1573,18 +1407,51 @@ private:
         updateSelectionOutline();
     }
 
+    void layoutBottomToolbar() {
+        auto const scale = BOTTOM_TOOLBAR_SCALE * std::clamp(
+            (getContentWidth() - 8.f) / BOTTOM_TOOLBAR_WIDTH, 0.f, 1.f
+        );
+        m_bottomPanel->setScale(scale);
+        m_bottomPanelHomePosition = CCPoint {(getContentWidth() - BOTTOM_TOOLBAR_WIDTH * scale) / 2.f, 3.f};
+        m_bottomPanel->setPosition(m_bottomPanelHomePosition);
+    }
+
+    CCSprite* nativeEditorSprite() const {
+        auto sprite = CCSprite::createWithSpriteFrameName(EDIT_SPRITE);
+        if (!sprite) return nullptr;
+        auto const size = std::max(sprite->getContentWidth(), sprite->getContentHeight());
+        auto const factor = static_cast<float>(Mod::get()->getSettingValue<double>("edit-button-scale"));
+        if (size > 0.f) sprite->setScale(34.f * factor / size);
+        return sprite;
+    }
+
+    void addEditorToggle() {
+        auto mainLayer = m_owner->getChildByID("main-layer");
+        for (auto id : {"right-button-menu", "left-button-menu", "center-button-menu"}) {
+            auto node = mainLayer ? mainLayer->getChildByID(id) : nullptr;
+            if (!node) node = m_owner->getChildByID(id);
+            auto menu = typeinfo_cast<CCMenu*>(node);
+            if (!menu) continue;
+            auto sprite = nativeEditorSprite();
+            if (!sprite) return;
+            m_toggle = CCMenuItemSpriteExtra::create(sprite, this, menu_selector(PauseEditor::onToggle));
+            if (!m_toggle) return;
+            m_toggle->setID("editor-toggle-button"_spr);
+            menu->addChild(m_toggle.data());
+            menu->updateLayout();
+            return;
+        }
+    }
+
     void buildControls() {
         auto size = getContentSize();
-        auto makeIcon = [](char const* frame, float maxSize) {
-            CCSprite* icon = nullptr;
-            if (std::string_view(frame).find('/') != std::string_view::npos) {
-                icon = CCSprite::create(frame);
-            } else {
-                icon = CCSprite::createWithSpriteFrameName(frame);
+        auto makeIcon = [](std::string_view name, float maxSize) {
+            if (auto icon = pause_menu_studio::mod_icons::create(name, maxSize)) return icon;
+            auto icon = CCSprite::createWithSpriteFrameName(EDIT_SPRITE);
+            if (icon) {
+                auto largest = std::max(icon->getContentWidth(), icon->getContentHeight());
+                if (largest > .001f) icon->setScale(maxSize / largest);
             }
-            if (!icon) icon = CCSprite::createWithSpriteFrameName("GJ_editBtn_001.png");
-            auto largest = std::max(icon->getContentWidth(), icon->getContentHeight());
-            if (largest > .001f) icon->setScale(maxSize / largest);
             return icon;
         };
         auto addPanelDepth = [](CCScale9Sprite* panel, CCSize panelSize) {
@@ -1597,56 +1464,21 @@ private:
             panel->addChild(shadow, -3);
         };
 
-        auto const editButtonScale = static_cast<float>(
-            Mod::get()->getSettingValue<double>("edit-button-scale")
-        );
-        auto toggleVisual = CCNode::create();
-        toggleVisual->setContentSize({42.f, 42.f});
-        // GD already supplies a circular green editor button with the tools.
-        m_toggleEditIcon = CCSprite::createWithSpriteFrameName("GJ_editBtn_001.png");
-        if (m_toggleEditIcon) {
-            auto size = m_toggleEditIcon->getContentSize();
-            if (auto largest = std::max(size.width, size.height); largest > 0.f) {
-                m_toggleEditIcon->setScale(38.f / largest);
-            }
-            m_toggleEditIcon->setID("editor-toggle-stock-icon"_spr);
-        }
-        m_toggleDoneIcon = pause_menu_studio::mod_icons::create("done-icon.png", 29.f);
-        for (auto icon : {m_toggleEditIcon, m_toggleDoneIcon}) {
-            if (!icon) continue;
-            icon->setPosition({21.f, 21.f});
-            toggleVisual->addChild(icon);
-        }
-        m_toggle = CCMenuItemSpriteExtra::create(toggleVisual, this, menu_selector(PauseEditor::onToggle));
-        m_toggle->setID("editor-toggle-button"_spr);
-        m_controlItems.push_back(m_toggle);
-        if (auto menu = typeinfo_cast<CCMenu*>(findByLogicalID(m_owner, "right-button-menu"))) {
-            setEditableNodeScale(m_toggle, editButtonScale, editButtonScale);
-            menu->addChild(m_toggle);
-            menu->updateLayout();
-        } else {
-            // Keep the editor reachable if another mod removes the stock menu.
-            auto fallbackMenu = CCMenu::create();
-            fallbackMenu->setID("editor-controls"_spr);
-            fallbackMenu->setPosition({size.width - 35.f, size.height - 25.f});
-            fallbackMenu->setScale(editButtonScale);
-            fallbackMenu->addChild(m_toggle);
-            addChild(fallbackMenu, 20);
-        }
+        addEditorToggle();
 
-        auto toolbarWidth = std::min(520.f, size.width - 8.f);
+        constexpr auto toolbarWidth = BOTTOM_TOOLBAR_WIDTH;
         m_bottomPanel = CCScale9Sprite::create("square02_001.png");
         m_bottomPanel->setContentSize({toolbarWidth, 70.f});
         m_bottomPanel->setColor({52, 35, 105});
         m_bottomPanel->setOpacity(190);
         m_bottomPanel->setCascadeOpacityEnabled(false);
         m_bottomPanel->setID("editor-bottom-toolbar");
-        m_bottomPanel->setPosition({(size.width - toolbarWidth) / 2.f, 3.f});
         m_bottomPanel->setAnchorPoint({0.f, 0.f});
+        layoutBottomToolbar();
         addPanelDepth(m_bottomPanel, m_bottomPanel->getContentSize());
         auto const initialAccent = editorAccentColor();
         m_bottomAccent = CCLayerColor::create(
-            {initialAccent.r, initialAccent.g, initialAccent.b, 255}, toolbarWidth - 12.f, 2.f
+            {initialAccent.r, initialAccent.g, initialAccent.b, 255}, toolbarWidth - 34.f, 2.f
         );
         m_bottomAccent->setPosition({6.f, 65.f});
         m_bottomAccent->setOpacity(235);
@@ -1659,40 +1491,41 @@ private:
         brand->setColor(editorAccentColor());
         brand->setOpacity(255);
         m_bottomPanel->addChild(brand, 4);
-        auto beta = Label::create(Mod::get()->getVersion().toVString(), "bigFont.fnt");
-        beta->setAnchorPoint({1.f, .5f});
-        beta->setPosition({toolbarWidth - 10.f, 60.5f});
-        beta->setScale(.20f);
-        beta->setColor({190, 155, 255});
-        beta->setOpacity(255);
-        m_bottomPanel->addChild(beta, 4);
+        auto version = Label::create(Mod::get()->getVersion().toVString(), "bigFont.fnt");
+        version->setAnchorPoint({1.f, .5f});
+        version->setPosition({toolbarWidth - 34.f, 60.5f});
+        version->setScale(.20f);
+        version->setColor({190, 155, 255});
+        version->setOpacity(255);
+        m_bottomPanel->addChild(version, 4);
 
         addChild(m_bottomPanel, 20);
-        m_bottomPanelHomePosition = m_bottomPanel->getPosition();
         m_historyMenu = CCMenu::create();
         m_historyMenu->setID("editor-history-controls");
         m_historyMenu->setPosition({toolbarWidth / 2.f, 29.f});
         m_bottomPanel->addChild(m_historyMenu);
-        auto layoutsIconFrame = Mod::get()->expandSpriteName("layouts-icon.png");
-        auto moveIconFrame = Mod::get()->expandSpriteName("move-icon.png");
-        auto redoIconFrame = Mod::get()->expandSpriteName("redo-icon.png");
-        auto resetIconFrame = Mod::get()->expandSpriteName("reset-icon.png");
-        auto saveIconFrame = Mod::get()->expandSpriteName("save-icon.png");
-        auto trashIconFrame = Mod::get()->expandSpriteName("trash-icon.png");
-        auto undoIconFrame = Mod::get()->expandSpriteName("undo-icon.png");
-        auto viewIconFrame = Mod::get()->expandSpriteName("view-icon.png");
+        auto exitVisual = pause_menu_studio::mod_icons::iconButton(
+            "close-icon.png", {22.f, 16.f}, 10.f, {62, 46, 104}
+        );
+        auto exitButton = CCMenuItemSpriteExtra::create(
+            exitVisual, this, menu_selector(PauseEditor::onExitEditMode)
+        );
+        exitButton->setID("editor-exit-button"_spr);
+        exitButton->setPosition(CCPoint {toolbarWidth - 14.f, 62.f} - m_historyMenu->getPosition());
+        m_historyMenu->addChild(exitButton);
+        m_controlItems.push_back(exitButton);
 
         auto makeControl = [this, &makeIcon](
             CCMenu* targetMenu,
-            char const* frame,
+            std::string_view iconName,
             float x,
             SEL_MenuHandler callback,
             char const* id,
+            char const* caption,
             float maxSize,
             ccColor3B tileColor
         ) {
-            auto icon = makeIcon(frame, maxSize);
-            icon->setID(std::string(id) + "-icon");
+            auto controlID = std::string(id);
             auto visual = CCNode::create();
             visual->setContentSize({48.f, 50.f});
             auto tile = CCScale9Sprite::create("square02_001.png");
@@ -1700,37 +1533,24 @@ private:
             tile->setPosition({24.f, 25.f});
             tile->setColor(tileColor);
             tile->setOpacity(170);
-            tile->setID(std::string(id) + "-tile");
+            tile->setID(controlID + "-tile");
             visual->addChild(tile, -2);
-            icon->setPosition({24.f, 30.f});
-            visual->addChild(icon);
-            std::string caption;
-            auto controlID = std::string(id);
-            if (controlID == "undo-button") caption = "UNDO";
-            else if (controlID == "redo-button") caption = "REDO";
-            else if (controlID == "save-layout-button") caption = "SAVE";
-            else if (controlID == "saved-layouts-button") caption = "LAYOUTS";
-            else if (controlID == "hidden-blocks-button") caption = "TRASH";
-            else if (controlID == "reset-button") caption = "RESET";
-            else if (controlID == "hide-toolbar-button") caption = "HIDE";
-            else if (controlID == "move-hint-button") caption = "MOVE";
-            else if (controlID == "scale-reset-button") caption = "RESET";
-            else if (controlID == "hide-block-button") caption = "HIDE";
-            if (!caption.empty()) {
-                auto label = Label::create(caption, "bigFont.fnt");
-                label->setPosition({24.f, 6.5f});
-                label->setScale(.22f);
-                label->setColor(ccWHITE);
-                label->setOpacity(255);
-                label->setLimitLabelWidth(42.f, .22f, .16f);
-                label->setID(controlID + "-label");
-                visual->addChild(label);
+            if (auto icon = makeIcon(iconName, maxSize)) {
+                icon->setID(controlID + "-icon");
+                icon->setPosition({24.f, 30.f});
+                visual->addChild(icon);
             }
+            auto label = Label::create(caption, "bigFont.fnt");
+            label->setPosition({24.f, 6.5f});
+            label->setScale(.22f);
+            label->setLimitLabelWidth(42.f, .22f, .16f);
+            label->setID(controlID + "-label");
+            visual->addChild(label);
             auto button = CCMenuItemSpriteExtra::create(visual, this, callback);
             button->setID(id);
             button->setPositionX(x);
             targetMenu->addChild(button);
-            m_controlItems.push_back(button);
+            (targetMenu == m_historyMenu ? m_controlItems : m_panelControls).push_back(button);
             m_controlTiles[button] = tile;
             m_controlColors[button] = tileColor;
             return button;
@@ -1740,15 +1560,15 @@ private:
         for (size_t index = 0; index < controlPositions.size(); ++index) {
             controlPositions[index] = (static_cast<float>(index) - 3.f) * controlStep;
         }
-        m_undoButton = makeControl(m_historyMenu, undoIconFrame.c_str(), controlPositions[0], menu_selector(PauseEditor::onUndo), "undo-button", 25.f, {48, 62, 112});
-        m_redoButton = makeControl(m_historyMenu, redoIconFrame.c_str(), controlPositions[1], menu_selector(PauseEditor::onRedo), "redo-button", 25.f, {48, 62, 112});
-        makeControl(m_historyMenu, saveIconFrame.c_str(), controlPositions[2], menu_selector(PauseEditor::onSaveProfile), "save-layout-button", 25.f, {45, 105, 88});
-        makeControl(m_historyMenu, layoutsIconFrame.c_str(), controlPositions[3], menu_selector(PauseEditor::onLayouts), "saved-layouts-button", 26.f, {76, 52, 128});
-        m_trashButton = makeControl(m_historyMenu, trashIconFrame.c_str(), controlPositions[4], menu_selector(PauseEditor::onTrash), "hidden-blocks-button", 25.f, {116, 52, 86});
-        m_resetButton = makeControl(m_historyMenu, resetIconFrame.c_str(), controlPositions[5], menu_selector(PauseEditor::onReset), "reset-button", 24.f, {132, 76, 38});
+        m_undoButton = makeControl(m_historyMenu, "undo-icon.png", controlPositions[0], menu_selector(PauseEditor::onUndo), "undo-button", "UNDO", 25.f, {48, 62, 112});
+        m_redoButton = makeControl(m_historyMenu, "redo-icon.png", controlPositions[1], menu_selector(PauseEditor::onRedo), "redo-button", "REDO", 25.f, {48, 62, 112});
+        makeControl(m_historyMenu, "save-icon.png", controlPositions[2], menu_selector(PauseEditor::onSaveProfile), "save-layout-button", "SAVE", 25.f, {45, 105, 88});
+        makeControl(m_historyMenu, "layouts-icon.png", controlPositions[3], menu_selector(PauseEditor::onLayouts), "saved-layouts-button", "LAYOUTS", 26.f, {76, 52, 128});
+        makeControl(m_historyMenu, "trash-icon.png", controlPositions[4], menu_selector(PauseEditor::onTrash), "hidden-blocks-button", "TRASH", 25.f, {116, 52, 86});
+        makeControl(m_historyMenu, "reset-icon.png", controlPositions[5], menu_selector(PauseEditor::onReset), "reset-button", "RESET", 24.f, {132, 76, 38});
         makeControl(
-            m_historyMenu, viewIconFrame.c_str(), controlPositions[6],
-            menu_selector(PauseEditor::onHideEditorToolbar), "hide-toolbar-button", 24.f, {38, 96, 132}
+            m_historyMenu, "view-icon.png", controlPositions[6],
+            menu_selector(PauseEditor::onHideEditorToolbar), "hide-toolbar-button", "HIDE", 24.f, {38, 96, 132}
         );
 
         for (auto pair : {std::pair {1u, 2u}, std::pair {3u, 4u}, std::pair {5u, 6u}}) {
@@ -1772,21 +1592,22 @@ private:
         restoreToolbarTile->setColor({38, 96, 132});
         restoreToolbarTile->setOpacity(190);
         restoreToolbarSprite->addChild(restoreToolbarTile, -1);
-        auto restoreToolbarIcon = makeIcon(viewIconFrame.c_str(), 22.f);
-        restoreToolbarIcon->setPosition({18.f, 17.f});
-        restoreToolbarSprite->addChild(restoreToolbarIcon);
-        m_toolbarRestoreButton = CCMenuItemSpriteExtra::create(
+        if (auto restoreToolbarIcon = makeIcon("view-icon.png", 22.f)) {
+            restoreToolbarIcon->setPosition({18.f, 17.f});
+            restoreToolbarSprite->addChild(restoreToolbarIcon);
+        }
+        auto restoreToolbarButton = CCMenuItemSpriteExtra::create(
             restoreToolbarSprite, this, menu_selector(PauseEditor::onRestoreEditorToolbar)
         );
-        m_toolbarRestoreButton->setID("restore-editor-toolbar-button");
-        m_toolbarRestoreMenu->addChild(m_toolbarRestoreButton);
+        restoreToolbarButton->setID("restore-editor-toolbar-button");
+        m_toolbarRestoreMenu->addChild(restoreToolbarButton);
         m_toolbarRestoreMenu->setVisible(false);
         addChild(m_toolbarRestoreMenu, 31);
-        m_controlItems.push_back(m_toolbarRestoreButton);
+        m_controlItems.push_back(restoreToolbarButton);
 
-        auto contextWidth = std::min(404.f, size.width - 8.f);
+        constexpr auto contextWidth = transform_panel::width;
         m_contextPanel = CCScale9Sprite::create("square02_001.png");
-        m_contextPanel->setContentSize({contextWidth, 82.f});
+        m_contextPanel->setContentSize({contextWidth, transform_panel::height});
         m_contextPanel->setColor({50, 34, 102});
         m_contextPanel->setOpacity(190);
         m_contextPanel->setCascadeOpacityEnabled(false);
@@ -1801,26 +1622,38 @@ private:
         m_contextAccent->setOpacity(245);
         m_contextPanel->addChild(m_contextAccent, 4);
         addChild(m_contextPanel, 22);
-        m_scaleMenu = CCMenu::create();
-        m_scaleMenu->setID("editor-scale-controls");
-        m_scaleMenu->setPosition({contextWidth / 2.f, 27.f});
+
+        m_panelHandle = CCNode::create();
+        m_panelHandle->setID("transform-panel-handle"_spr);
+        m_panelHandle->setContentSize({64.f, 14.f});
+        m_panelHandle->setPosition({(contextWidth - 64.f) / 2.f, 68.f});
+        for (auto x : {16.f, 28.f, 40.f}) {
+            auto grip = CCLayerColor::create({225, 215, 255, 215}, 8.f, 2.f);
+            grip->setPosition({x, 5.f});
+            m_panelHandle->addChild(grip);
+        }
+        m_contextPanel->addChild(m_panelHandle, 5);
+
+        auto scaleMenu = CCMenu::create();
+        scaleMenu->setID("editor-scale-controls");
+        scaleMenu->setPosition({contextWidth / 2.f, 27.f});
         m_moveButton = makeControl(
-            m_scaleMenu, moveIconFrame.c_str(), -contextWidth / 2.f + 31.f,
-            menu_selector(PauseEditor::onMoveToggle), "move-hint-button", 23.f, {62, 54, 118}
+            scaleMenu, "move-icon.png", -contextWidth / 2.f + 31.f,
+            menu_selector(PauseEditor::onMoveToggle), "move-hint-button", "MOVE", 23.f, {62, 54, 118}
         );
         if (auto visual = m_moveButton ? m_moveButton->getNormalImage() : nullptr) {
             m_moveIcon = typeinfo_cast<CCSprite*>(visual->getChildByID("move-hint-button-icon"));
             m_moveLabel = typeinfo_cast<Label*>(visual->getChildByID("move-hint-button-label"));
         }
         makeControl(
-            m_scaleMenu, resetIconFrame.c_str(), contextWidth / 2.f - 82.f,
-            menu_selector(PauseEditor::onScaleReset), "scale-reset-button", 22.f, {124, 72, 38}
+            scaleMenu, "reset-icon.png", contextWidth / 2.f - 82.f,
+            menu_selector(PauseEditor::onScaleReset), "scale-reset-button", "RESET", 22.f, {124, 72, 38}
         );
-        m_hideButton = makeControl(
-            m_scaleMenu, viewIconFrame.c_str(), contextWidth / 2.f - 24.f,
-            menu_selector(PauseEditor::onHide), "hide-block-button", 22.f, {112, 48, 76}
+        makeControl(
+            scaleMenu, "view-icon.png", contextWidth / 2.f - 24.f,
+            menu_selector(PauseEditor::onHide), "hide-block-button", "HIDE", 22.f, {112, 48, 76}
         );
-        m_contextPanel->addChild(m_scaleMenu);
+        m_contextPanel->addChild(scaleMenu);
         m_scaleSlider = Slider::create(this, menu_selector(PauseEditor::onScaleSlider), .56f);
         m_scaleSlider->setID("selection-scale-slider");
         m_scaleSlider->setPosition({168.f, 27.f});
@@ -1834,7 +1667,7 @@ private:
         m_scaleInput->setPosition({269.f, 27.f});
         m_scaleInput->setCallback([this](std::string const& value) { onScaleInput(value); });
         m_contextPanel->addChild(m_scaleInput, 5);
-        m_controlItems.push_back(m_scaleInput);
+        m_panelControls.push_back(m_scaleInput);
 
         auto scaleCaption = Label::create("SCALE", "bigFont.fnt");
         scaleCaption->setPosition({168.f, 49.f});
@@ -1843,8 +1676,6 @@ private:
         scaleCaption->setOpacity(255);
         m_contextPanel->addChild(scaleCaption, 3);
 
-        // Keep the divider in the gap between the scale input and Reset.
-        // contextWidth - 95 placed the line inside the Reset tile.
         for (auto x : {59.f, contextWidth - 110.f}) {
             auto separator = CCLayerColor::create({130, 100, 210, 65}, 1.f, 38.f);
             separator->setPosition({x, 8.f});
@@ -1877,11 +1708,10 @@ private:
         m_modeLabel->setColor(editorAccentColor());
         m_modeLabel->setLimitLabelWidth(badgeWidth - 24.f, .21f, .14f);
         m_modeBadge->addChild(m_modeLabel, 3);
-        m_statusLabel = nullptr;
 
         m_selectionLabel = Label::create("", "chatFont.fnt");
         m_selectionLabel->setAnchorPoint({0.f, .5f});
-        m_selectionLabel->setPosition({12.f, 68.f});
+        m_selectionLabel->setPosition({12.f, 63.f});
         m_selectionLabel->setScale(.34f);
         m_selectionLabel->setColor(editorAccentColor());
         m_selectionLabel->setOpacity(245);
@@ -1889,23 +1719,25 @@ private:
         m_contextPanel->addChild(m_selectionLabel, 2);
         m_selectionMetaLabel = Label::create("", "chatFont.fnt");
         m_selectionMetaLabel->setAnchorPoint({1.f, .5f});
-        m_selectionMetaLabel->setPosition({contextWidth - 42.f, 68.f});
+        m_selectionMetaLabel->setPosition({contextWidth - 42.f, 63.f});
         m_selectionMetaLabel->setScale(.34f);
         m_selectionMetaLabel->setColor({225, 215, 255});
         m_selectionMetaLabel->setOpacity(255);
         m_selectionMetaLabel->setLimitLabelWidth(120.f, .34f, .24f);
         m_contextPanel->addChild(m_selectionMetaLabel, 2);
 
-        auto transformIcon = pause_menu_studio::mod_icons::create("transform-icon.png", 22.f);
-        m_transformButton = CCMenuItemSpriteExtra::create(
-            transformIcon, this, menu_selector(PauseEditor::onAdvancedTransform)
-        );
-        m_transformButton->setID("advanced-transform-button");
-        auto transformMenu = CCMenu::create();
-        transformMenu->setID("advanced-transform-menu");
-        transformMenu->setPosition({contextWidth - 17.f, 68.f});
-        transformMenu->addChild(m_transformButton);
-        m_contextPanel->addChild(transformMenu, 6);
+        if (auto transformIcon = makeIcon("transform-icon.png", 22.f)) {
+            auto transformButton = CCMenuItemSpriteExtra::create(
+                transformIcon, this, menu_selector(PauseEditor::onAdvancedTransform)
+            );
+            transformButton->setID("advanced-transform-button");
+            auto transformMenu = CCMenu::create();
+            transformMenu->setID("advanced-transform-menu");
+            transformMenu->setPosition({contextWidth - 17.f, 66.f});
+            transformMenu->addChild(transformButton);
+            m_contextPanel->addChild(transformMenu, 6);
+            m_panelControls.push_back(transformButton);
+        }
 
         m_selectionOutline = CCDrawNode::create();
         m_selectionOutline->setID("selection-outline");
@@ -1932,10 +1764,11 @@ private:
     }
 
     void onToggle(CCObject*) { setEditing(!m_editing); }
+    void onExitEditMode(CCObject*) {
+        if (m_editing) setEditing(false);
+    }
     void onUndo(CCObject*) { undo(); }
     void onRedo(CCObject*) { redo(); }
-    void onScaleDown(CCObject*) { scaleSelection(.9f); }
-    void onScaleUp(CCObject*) { scaleSelection(1.1f); }
     void onScaleReset(CCObject*) { resetSelectionScale(); }
     void onAdvancedTransform(CCObject*) {
         if (!m_editing || m_preview || m_selectedNodes.empty()) return;
@@ -1988,7 +1821,7 @@ private:
         }
     }
     void applyScaleTarget(float target) {
-        if (!m_editing || m_preview || m_selectedNodes.empty()) return;
+        if (!m_editing || m_preview || m_selectedNodes.empty() || !std::isfinite(target)) return;
         target = std::clamp(target, .15f, 3.5f);
         auto before = captureStates(m_selectedNodes);
         for (auto node : m_selectedNodes) {
@@ -2043,10 +1876,6 @@ private:
         if (m_contextAccent) m_contextAccent->setColor(accent);
         if (m_selectionLabel) m_selectionLabel->setColor(accent);
         if (m_modeLabel) m_modeLabel->setColor(accent);
-        if (m_statusLabel) {
-            m_statusLabel->setString(m_hasEdits ? "UNSAVED" : "READY");
-            m_statusLabel->setColor(m_hasEdits ? ccColor3B {255, 155, 70} : ccColor3B {100, 255, 170});
-        }
         if (m_modeBadge) {
             m_modeBadge->setColor(m_hasEdits ? ccColor3B {78, 40, 58} : ccColor3B {43, 31, 88});
         }
@@ -2197,9 +2026,14 @@ private:
 
     void setPreview(bool preview) {
         if (preview && !m_editing) return;
+        if (preview) {
+            finishPanelDrag();
+            finishDrag();
+            m_activeTouch = nullptr;
+        }
         m_preview = preview;
         if (m_previewReturnMenu) m_previewReturnMenu->setVisible(preview);
-        if (m_toggle) m_toggle->setVisible(!preview);
+        if (m_toggle) m_toggle->setVisible(!m_editing && !preview);
         refreshEditorToolbarVisibility();
         if (m_modeBadge) m_modeBadge->setVisible(m_editing && !preview);
         if (preview) {
@@ -2216,7 +2050,10 @@ private:
     void setEditing(bool editing) {
         if (!editing && m_preview) setPreview(false);
         auto leavingEditor = m_editing && !editing;
+        stopAllActions();
         if (leavingEditor) {
+            finishPanelDrag();
+            finishDrag();
             commitDirtyTransforms();
             m_hasEdits = false;
             m_animatingExit = true;
@@ -2224,8 +2061,13 @@ private:
         if (editing) {
             m_animatingExit = false;
             m_toolbarCollapsed = false;
+            update(0.f);
+            scheduleUpdate();
+        } else {
+            unscheduleUpdate();
         }
         m_editing = editing;
+        m_activeTouch = nullptr;
         m_dragging = false;
         m_pendingDrag = false;
         if (!editing) clearSelection();
@@ -2256,10 +2098,8 @@ private:
                 m_modeBadge->setVisible(false);
             }
         }
-        if (m_toggleEditIcon) m_toggleEditIcon->setVisible(!editing);
-        if (m_toggleDoneIcon) m_toggleDoneIcon->setVisible(editing);
+        if (m_toggle) m_toggle->setVisible(!editing);
         updateChromeState();
-        for (auto line : m_gridLines) line->setVisible(editing);
         if (m_bottomPanel) {
             m_bottomPanel->stopAllActions();
             if (editing) {
@@ -2271,18 +2111,6 @@ private:
                     m_bottomPanel->runAction(CCEaseBackOut::create(CCMoveTo::create(.26f, target)));
                 } else {
                     m_bottomPanel->setVisible(false);
-                }
-                if (!m_toolbarCollapsed && m_historyMenu) {
-                    size_t index = 0;
-                    for (auto child : CCArrayExt<CCNode*>(m_historyMenu->getChildren())) {
-                        child->stopAllActions();
-                        child->setScale(.62f);
-                        child->runAction(CCSequence::create(
-                            CCDelayTime::create(.025f * static_cast<float>(index++)),
-                            CCEaseBackOut::create(CCScaleTo::create(.2f, 1.f)),
-                            nullptr
-                        ));
-                    }
                 }
             } else if (leavingEditor) {
                 if (m_toolbarRestoreMenu) m_toolbarRestoreMenu->setVisible(false);
@@ -2313,13 +2141,8 @@ private:
             m_contextPanel->stopAllActions();
             if (editing) {
                 m_contextPanel->setOpacity(190);
-                m_contextPanel->setScale(1.f);
             } else if (leavingEditor && m_contextPanel->isVisible()) {
-                m_contextPanel->runAction(CCSpawn::create(
-                    CCFadeOut::create(.16f),
-                    CCEaseSineIn::create(CCScaleTo::create(.16f, .92f)),
-                    nullptr
-                ));
+                m_contextPanel->runAction(CCFadeOut::create(.16f));
             } else if (!leavingEditor) {
                 m_contextPanel->setVisible(false);
             }
@@ -2337,7 +2160,6 @@ private:
         if (m_contextPanel) {
             m_contextPanel->setVisible(false);
             m_contextPanel->setOpacity(190);
-            m_contextPanel->setScale(1.f);
         }
         if (m_modeLabel) {
             m_modeLabel->setString("");
@@ -2462,7 +2284,7 @@ private:
         bool skippedEditButton = false;
         for (auto const& group : selectedLogicalGroups()) {
             if (group.empty()) continue;
-            if (std::ranges::find(group, m_toggle) != group.end()) {
+            if (std::ranges::find(group, m_toggle.data()) != group.end()) {
                 skippedEditButton = true;
                 continue;
             }
@@ -2505,15 +2327,6 @@ private:
         if (hiddenCount > 0) {
             m_hasEdits = true;
             updateChromeState();
-            if (m_trashButton) {
-                m_trashButton->stopAllActions();
-                m_trashButton->setScale(1.f);
-                m_trashButton->runAction(CCSequence::create(
-                    CCEaseBackOut::create(CCScaleTo::create(.12f, 1.28f)),
-                    CCScaleTo::create(.12f, 1.f),
-                    nullptr
-                ));
-            }
             Notification::create(
                 hiddenCount == 1 ? "Block moved to trash" : "Blocks moved to trash",
                 NotificationIcon::Success
@@ -2754,7 +2567,7 @@ private:
         if (auto oldCards = m_owner->getChildByID(CARDS_ID)) {
             oldCards->removeFromParentAndCleanup(true);
         }
-        if (auto cards = createInfoCards(forcedCards)) {
+        if (auto cards = pause_menu_studio::info_cards::create(forcedCards)) {
             auto size = CCDirector::sharedDirector()->getWinSize();
             cards->setPosition({size.width / 2.f, 72.f});
             m_owner->addChild(cards, 10);
@@ -2922,10 +2735,9 @@ private:
     void pulseContextPanel() {
         if (!m_contextPanel || !m_contextPanel->isVisible()) return;
         m_contextPanel->stopAllActions();
-        m_contextPanel->setScale(1.f);
         m_contextPanel->runAction(CCSequence::create(
-            CCEaseSineOut::create(CCScaleTo::create(.08f, 1.035f)),
-            CCEaseSineIn::create(CCScaleTo::create(.12f, 1.f)),
+            CCFadeTo::create(.08f, 220),
+            CCFadeTo::create(.12f, 190),
             nullptr
         ));
     }
@@ -2993,24 +2805,29 @@ private:
             setShade(m_focusShade[1], {maxX, 0.f}, {screen.width - maxX, screen.height});
             setShade(m_focusShade[2], {minX, 0.f}, {maxX - minX, minY});
             setShade(m_focusShade[3], {minX, maxY}, {maxX - minX, screen.height - maxY});
-            auto panelSize = m_contextPanel->getContentSize();
-            auto x = (contextBounds.minX + contextBounds.maxX - panelSize.width) / 2.f;
-            x = std::clamp(x, 4.f, std::max(4.f, screen.width - panelSize.width - 4.f));
-            auto y = contextBounds.maxY + 8.f;
-            if (y + panelSize.height > screen.height - 4.f) {
-                y = contextBounds.minY - panelSize.height - 8.f;
+            auto const placement = panelPlacement();
+            m_contextPanel->setScale(placement.scale);
+            if (m_touchTarget != TouchTarget::PanelHandle) {
+                auto const width = transform_panel::width * placement.scale;
+                auto const height = transform_panel::height * placement.scale;
+                auto const x = (contextBounds.minX + contextBounds.maxX - width) / 2.f;
+                auto y = contextBounds.maxY + 8.f;
+                if (y + height > screen.height - transform_panel::margin) {
+                    y = contextBounds.minY - height - 8.f;
+                }
+                if (!m_toolbarCollapsed) {
+                    y = std::max(y, m_bottomPanelHomePosition.y + m_bottomPanel->getScaledContentHeight() + 5.f);
+                }
+                auto const position = m_panelPosition
+                    ? placement.restore(*m_panelPosition)
+                    : placement.clamp({x, y});
+                m_contextPanel->setPosition({position.x, position.y});
             }
-            y = std::clamp(y, 78.f, std::max(78.f, screen.height - panelSize.height - 4.f));
-            m_contextPanel->setPosition({x, y});
             m_contextPanel->setVisible(true);
             if (!m_contextWasVisible) {
+                m_contextPanel->stopAllActions();
                 m_contextPanel->setOpacity(0);
-                m_contextPanel->setScale(.9f);
-                m_contextPanel->runAction(CCSpawn::create(
-                    CCFadeTo::create(.16f, 190),
-                    CCEaseBackOut::create(CCScaleTo::create(.19f, 1.f)),
-                    nullptr
-                ));
+                m_contextPanel->runAction(CCFadeTo::create(.16f, 190));
             }
             m_contextWasVisible = true;
         }
@@ -3058,6 +2875,14 @@ void applyPreset(PauseLayer* layer) {
         child->setScaleY(child->getScaleY() * scale);
     }
 }
+}
+
+$on_mod(Loaded) {
+    ButtonSettingPressedEventV3(Mod::get(), PANEL_ACTIONS_SETTING).listen([](std::string_view action) {
+        if (action != "reset") return;
+        Mod::get()->setSavedValue<std::vector<float>>(PANEL_POSITION_KEY, {});
+        Notification::create("Transform panel position reset", NotificationIcon::Success)->show();
+    }).leak();
 }
 
 class EntranceLayoutGuard final : public CCNode {
@@ -3162,17 +2987,18 @@ class $modify(PauseMenuStudioLayer, PauseLayer) {
         }
 
         auto size = CCDirector::sharedDirector()->getWinSize();
-        if (auto cards = createInfoCards(informationCardsInActiveLayout())) {
+        if (auto cards = pause_menu_studio::info_cards::create(informationCardsInActiveLayout())) {
             cards->setPosition({size.width / 2.f, 72.f});
             addChild(cards, 10);
         }
         applyPreset(this);
+        alignSongCard(this, false);
         std::vector<InitialPosition> initialPositions;
         captureResetPositions(this, this, initialPositions);
+        if (auto editor = PauseEditor::create(this, std::move(initialPositions))) addChild(editor, 1000);
         restorePositions(this);
         applyHiddenVisibility(this);
         alignSongCard(this);
-        if (auto editor = PauseEditor::create(this, std::move(initialPositions))) addChild(editor, 1000);
         if (auto guard = EntranceLayoutGuard::create(this)) addChild(guard, 998);
     }
 };

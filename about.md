@@ -6,7 +6,8 @@ Pause Menu Studio is an in-game editor for the Geometry Dash pause menu. Open a 
 
 - Move, resize, rotate, reorder, or hide controls. Restore hidden controls from Trash.
 - Save, rename, duplicate, apply, and update named layouts. Normal and Platformer layouts are separate, with separate profiles for creator playtests.
-- Preview layouts, undo or redo changes, and hide the toolbar without leaving Edit Mode.
+- Undo or redo changes, and hide the bottom toolbar without leaving Edit Mode.
+- Drag the floating transform panel by its grip. Reset its position from the mod settings.
 - Add optional cards for level details, music, and difficulty.
 
 ## Requirements
